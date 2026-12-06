@@ -1,4 +1,9 @@
 import hashlib
+import io
+import json
+import shutil
+import subprocess
+import wave
 from unittest.mock import Mock
 
 import pytest
@@ -68,6 +73,106 @@ def test_platform_voice_sends_narration_and_publishes_validated_audio(tmp_path, 
     )
     publish.assert_called_once_with(b"audio", str(output))
     assert not voice.is_azure_v1_voice("ai-nodes:female-chengshu")
+
+
+@pytest.fixture
+def sherpa_wav():
+    """A tenth of a second of local PCM in the Sherpa profile's container."""
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("native FFmpeg and FFprobe are required for the audio contract")
+    sample = io.BytesIO()
+    with wave.open(sample, "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(44_100)
+        output.writeframes(b"\0\0" * 4410)
+    return sample.getvalue()
+
+
+def _probe_mp3(path):
+    probe = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_name:format=duration", "-of", "json", str(path),
+    ]))
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path),
+        "-map", "0:a:0", "-f", "null", "-",
+    ], check=True)
+    assert probe["streams"][0]["codec_name"] == "mp3"
+    return float(probe["format"]["duration"])
+
+
+def test_sherpa_fixed_voice_rejects_a_different_voice_before_request(monkeypatch, tmp_path):
+    monkeypatch.setenv("AI_NODES_TTS_PROFILE", "sherpa-melo-zh-v2")
+    get_client = Mock()
+    monkeypatch.setattr(ai_nodes_platform, "get_client", get_client)
+
+    assert voice.tts("你好。", "ai-nodes:female-chengshu", 1.0, str(tmp_path / "audio.mp3")) is None
+    get_client.assert_not_called()
+
+
+def test_sherpa_fixed_voice_does_not_send_voice_and_publishes_mp3(
+    tmp_path, monkeypatch, sherpa_wav,
+):
+    output = tmp_path / "voice.mp3"
+    receipt = str(tmp_path / "speech-receipt.json")
+    client, task = object(), {"id": "sherpa-speech"}
+    monkeypatch.setenv("AI_NODES_TTS_PROFILE", "sherpa-melo-zh-v2")
+    monkeypatch.setattr(ai_nodes_platform, "get_client", lambda: client)
+    run = Mock(return_value=task)
+    monkeypatch.setattr(ai_nodes_tasks, "run_capability", run)
+
+    def download(connection, result, key, path, *, max_bytes):
+        assert (connection, result, key) == (client, task, "primary")
+        path.write_bytes(sherpa_wav)
+
+    monkeypatch.setattr(ai_nodes_tasks, "download_artifact", download)
+
+    assert voice.tts(
+        "你好，欢迎收听。", "ai-nodes:melo-zh-cn-v1", 1.2, str(output),
+        ai_nodes_receipt_path=receipt,
+    ) is not None
+    run.assert_called_once_with(
+        client, "speech.tts.v2", profile_id="sherpa-melo-zh-v2",
+        inputs={"text": {"text": "你好，欢迎收听。"}}, parameters={"speed": 1.2},
+        receipt_path=receipt,
+    )
+    assert _probe_mp3(output) == pytest.approx(0.1, abs=0.04)
+
+
+def test_sherpa_long_text_keeps_order_and_per_chunk_receipts(tmp_path, monkeypatch, sherpa_wav):
+    output = tmp_path / "voice.mp3"
+    receipt = tmp_path / "speech-receipt.json"
+    monkeypatch.setenv("AI_NODES_TTS_PROFILE", "sherpa-melo-zh-v2")
+    monkeypatch.setattr(ai_nodes_platform, "get_client", lambda: object())
+    results = [{"id": f"sherpa-part-{part}"} for part in range(1, 4)]
+    run = Mock(side_effect=results)
+    monkeypatch.setattr(ai_nodes_tasks, "run_capability", run)
+    consumed = []
+
+    def download(connection, result, key, path, *, max_bytes):
+        assert key == "primary"
+        consumed.append(result["id"])
+        path.write_bytes(sherpa_wav)
+
+    monkeypatch.setattr(ai_nodes_tasks, "download_artifact", download)
+    expected_chunks = ["甲" * 239 + "。", "乙" * 239 + "。", "丙句。"]
+
+    assert voice.tts(
+        "".join(expected_chunks), "ai-nodes:melo-zh-cn-v1", 1.0, str(output),
+        ai_nodes_receipt_path=str(receipt),
+    ) is not None
+    calls = [invocation.kwargs for invocation in run.call_args_list]
+    chunks = [call["inputs"]["text"]["text"] for call in calls]
+    assert chunks == expected_chunks
+    assert all(0 < len(chunk) <= 240 for chunk in chunks)
+    assert all(call["parameters"] == {} for call in calls)
+    assert [str(call["receipt_path"]) for call in calls] == [
+        str(receipt), str(tmp_path / "speech-receipt.part-002.json"),
+        str(tmp_path / "speech-receipt.part-003.json"),
+    ]
+    assert consumed == [task["id"] for task in results]
+    assert _probe_mp3(output) == pytest.approx(0.3, abs=0.04)
 
 
 def test_asr_checks_timestamp_contract_before_uploading_audio(tmp_path, monkeypatch):

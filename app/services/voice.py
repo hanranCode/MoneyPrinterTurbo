@@ -52,6 +52,9 @@ MINIMAX_TTS_DEFAULT_VOICE = "English_expressive_narrator"
 AI_NODES_TTS_DEFAULT_PROFILE = "minimax-tts-v2"
 AI_NODES_TTS_DEFAULT_VOICE = "female-chengshu"
 AI_NODES_TTS_VOICE_PREFIX = "ai-nodes:"
+_AI_NODES_SHERPA_PROFILE = "sherpa-melo-zh-v2"
+AI_NODES_TTS_FIXED_VOICES = {_AI_NODES_SHERPA_PROFILE: "melo-zh-cn-v1"}
+_AI_NODES_SHERPA_TEXT_LIMIT = 240
 MINIMAX_TTS_MODELS = (
     "speech-2.8-hd", "speech-2.8-turbo", "speech-2.6-hd", "speech-2.6-turbo",
     "speech-02-hd", "speech-02-turbo", "speech-01-hd", "speech-01-turbo",
@@ -2536,6 +2539,18 @@ def ai_nodes_tts_profile_id():
     ).strip()
 
 
+def _split_ai_nodes_tts_text(text: str, limit: int) -> list[str]:
+    chunks = []
+    while len(text) > limit:
+        boundary = max(text.rfind(mark, limit // 2, limit) for mark in "。！？；!?;\n，, ")
+        end = boundary + 1 if boundary >= 0 else limit
+        chunks.append(text[:end].rstrip())
+        text = text[end:].lstrip()
+    if text:
+        chunks.append(text)
+    return chunks
+
+
 def ai_nodes_tts(
     text: str, voice_id: str, voice_rate: float, voice_file: str,
     voice_volume: float = 1.0, *, receipt_path: str | None = None,
@@ -2549,23 +2564,40 @@ def ai_nodes_tts(
         logger.error("AI Nodes Platform TTS requires narration and a voice ID")
         return None
     profile = ai_nodes_tts_profile_id()
+    fixed_voice = AI_NODES_TTS_FIXED_VOICES.get(profile)
     try:
         speed, volume = float(voice_rate), float(voice_volume)
         if not math.isfinite(speed) or not 0.5 <= speed <= 2.0:
             raise ValueError("speech speed must be between 0.5 and 2.0")
         if not math.isfinite(volume) or volume < 0:
             raise ValueError("speech volume must be finite and nonnegative")
+        if fixed_voice and voice_id != fixed_voice:
+            raise ValueError(f"the {profile} profile uses the fixed voice {fixed_voice}")
         client = get_client()
-        parameters = {"voice": voice_id}
+        parameters = {} if fixed_voice else {"voice": voice_id}
         if speed != 1.0:
             parameters["speed"] = speed
-        task = run_capability(
-            client, "speech.tts.v2", inputs={"text": {"text": text}},
-            parameters=parameters, profile_id=profile, receipt_path=receipt_path,
-        )
+        chunks = _split_ai_nodes_tts_text(text, _AI_NODES_SHERPA_TEXT_LIMIT) if fixed_voice else [text]
+        extension = ".wav" if fixed_voice else ".mp3"
         with tempfile.TemporaryDirectory(prefix="mpt-ai-nodes-tts-") as directory:
-            source = Path(directory) / "speech.mp3"
-            download_artifact(client, task, "primary", source, max_bytes=50_000_000)
+            audio_files = []
+            for part, chunk in enumerate(chunks, start=1):
+                part_receipt = receipt_path
+                if receipt_path is not None and part > 1:
+                    receipt = Path(receipt_path)
+                    part_receipt = str(receipt.with_name(f"{receipt.stem}.part-{part:03d}{receipt.suffix}"))
+                task = run_capability(
+                    client, "speech.tts.v2", inputs={"text": {"text": chunk}},
+                    parameters=parameters, profile_id=profile, receipt_path=part_receipt,
+                )
+                chunk_path = Path(directory) / f"speech-{part}{extension}"
+                download_artifact(client, task, "primary", chunk_path, max_bytes=50_000_000)
+                audio_files.append(str(chunk_path))
+            source = Path(audio_files[0])
+            if len(audio_files) > 1:
+                source = Path(directory) / "speech.wav"
+                if not _concat_audio_files(audio_files, str(source)):
+                    return None
             if volume != 1.0:
                 _validate_remote_tts_audio(str(source))
                 adjusted = Path(directory) / "adjusted.mp3"

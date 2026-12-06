@@ -7308,6 +7308,13 @@ def _get_voice_preview_provider_signature(tts_server: str) -> dict:
         }
     if tts_server == "mimo-tts":
         return {"credential": _credential_signature(config.app.get("mimo_api_key", ""))}
+    if tts_server == "ai_nodes_platform":
+        return {
+            "base_url": os.environ.get("AI_NODES_BASE_URL", ""),
+            "app_id": os.environ.get("AI_NODES_APP_ID", ""),
+            "profile_id": voice.ai_nodes_tts_profile_id(),
+            "credential": _credential_signature(os.environ.get("AI_NODES_API_KEY", "")),
+        }
     if tts_server == "minimax-tts":
         return {
             "base_url": voice.get_minimax_tts_endpoint(),
@@ -8334,18 +8341,20 @@ def _render_audio_settings(panel, params):
             elif selected_tts_server == "voxcpm":
                 filtered_voices = voice.get_voxcpm_voices()
             elif selected_tts_server == "ai_nodes_platform":
-                default_voice = os.environ.get(
-                    "AI_NODES_TTS_VOICE", voice.AI_NODES_TTS_DEFAULT_VOICE
-                ).strip() or voice.AI_NODES_TTS_DEFAULT_VOICE
-                default_id = (
-                    saved_voice_name.removeprefix(voice.AI_NODES_TTS_VOICE_PREFIX)
-                    if voice.is_ai_nodes_voice(saved_voice_name)
-                    else default_voice
-                )
-                voice_id = st.text_input(
-                    tr("Voice ID"), value=default_id,
-                    key="ai_nodes_platform_voice_id",
-                ).strip() or default_voice
+                voice_id = voice.AI_NODES_TTS_FIXED_VOICES.get(voice.ai_nodes_tts_profile_id())
+                if voice_id is None:
+                    default_voice = os.environ.get(
+                        "AI_NODES_TTS_VOICE", voice.AI_NODES_TTS_DEFAULT_VOICE
+                    ).strip() or voice.AI_NODES_TTS_DEFAULT_VOICE
+                    default_id = (
+                        saved_voice_name.removeprefix(voice.AI_NODES_TTS_VOICE_PREFIX)
+                        if voice.is_ai_nodes_voice(saved_voice_name)
+                        else default_voice
+                    )
+                    voice_id = st.text_input(
+                        tr("Voice ID"), value=default_id,
+                        key="ai_nodes_platform_voice_id",
+                    ).strip() or default_voice
                 filtered_voices = [voice.AI_NODES_TTS_VOICE_PREFIX + voice_id]
                 if not ai_nodes_platform.configured():
                     st.caption(tr("AI Nodes Platform credentials are configured by the server operator."))
