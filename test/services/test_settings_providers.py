@@ -74,6 +74,10 @@ def test_each_registered_llm_can_be_locally_configured(provider, monkeypatch):
         monkeypatch.setattr(
             settings_providers.shutil, "which", lambda _: "synthetic-claude"
         )
+    if provider.provider_id == "ai_nodes_platform":
+        monkeypatch.setenv("AI_NODES_BASE_URL", "https://configured.example")
+        monkeypatch.setenv("AI_NODES_APP_ID", "synthetic-app")
+        monkeypatch.setenv("AI_NODES_API_KEY", "synthetic-key")
     oauth = {**OAUTH, provider.provider_id: True}
     assert provider.provider_id in settings_providers.configured_llm_providers(
         values, oauth
@@ -206,6 +210,9 @@ def test_configured_provider_lists_keep_registry_and_group_order(monkeypatch):
     monkeypatch.setattr(
         settings_providers.shutil, "which", lambda _: "synthetic-claude"
     )
+    monkeypatch.setenv("AI_NODES_BASE_URL", "https://configured.example")
+    monkeypatch.setenv("AI_NODES_APP_ID", "synthetic-app")
+    monkeypatch.setenv("AI_NODES_API_KEY", "synthetic-key")
     values = {
         key: value
         for settings in MATERIAL_VALUES.values()
