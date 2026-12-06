@@ -665,7 +665,6 @@ LLM_PROVIDER_REGISTRY = (
         "AI Nodes Platform",
         adapter=AI_NODES_PLATFORM_PROVIDER_ID,
         default_model="deepseek-flash",
-        requires_api_key=False,
         requires_base_url=False,
         show_api_key=False,
         show_base_url=False,

@@ -379,7 +379,7 @@ def _generate_response(
             for field in provider.extra_fields
         }
 
-        if provider.requires_api_key and not api_key:
+        if provider.requires_api_key and adapter != AI_NODES_PLATFORM_PROVIDER_ID and not api_key:
             raise ValueError(
                 f"{llm_provider}: api_key is not set, please set it in the config.toml file."
             )

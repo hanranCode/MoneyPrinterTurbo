@@ -35,6 +35,7 @@ FIELDS = {
     "codex_image": ("ai_image", "codex_image_timeout_input"),
     "useapi_image": ("ai_image", "useapi_image_api_token_input"),
 }
+SERVER_MANAGED_PROVIDERS = {"ai_video": "ai_nodes_video", "ai_image": "ai_nodes_image"}
 
 
 @contextmanager
@@ -152,6 +153,8 @@ PROVIDER_LABELS = {
     "openai_image": "OpenAI Compatible Text-to-Image",
     "codex_image": "codex.image.label",
     "useapi_image": "useapi.net Nano Banana Images",
+    "ai_nodes_video": "AI Nodes Platform Video",
+    "ai_nodes_image": "AI Nodes Platform Image",
 }
 
 
@@ -184,6 +187,8 @@ def assert_material_sections(app, locale):
             for provider, (provider_group, _) in FIELDS.items()
             if provider_group == group
         ]
+        if group in SERVER_MANAGED_PROVIDERS:
+            options.append(SERVER_MANAGED_PROVIDERS[group])
         assert selector.options == [
             translate(PROVIDER_LABELS[provider]) for provider in options
         ]
@@ -227,6 +232,25 @@ def test_only_selected_provider_in_each_material_section_is_rendered(provider):
         login.assert_not_called()
         if selected["ai_image"] != "codex_image":
             models.assert_not_called()
+
+
+@pytest.mark.parametrize("target,group", [("video", "ai_video"), ("image", "ai_image")])
+def test_ai_nodes_material_credentials_are_server_managed(target, group):
+    provider = SERVER_MANAGED_PROVIDERS[group]
+    with settings_app(target) as (app, settings, _, _):
+        run(app)
+        app.selectbox(key=f"settings_material_provider_{group}_select_en").select(provider)
+        run(app)
+
+        assert assert_material_sections(app, "en")[group] == provider
+        assert any(
+            item.value == "AI Nodes Platform credentials are configured by the server operator."
+            for item in app.caption
+        )
+        present = {item.key for item in app.text_input}
+        assert not {field for provider_group, field in FIELDS.values() if provider_group == group} & present
+        assert not any(key and "ai_nodes" in key for key in present)
+        assert settings["video_source"] == "pexels"
 
 
 @pytest.mark.parametrize(

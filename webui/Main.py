@@ -8957,7 +8957,8 @@ def _render_subtitle_settings(panel, params):
                 format_func=subtitle_provider_labels.get,
                 disabled=subtitle_settings_disabled,
             )
-            _set_runtime_config("app", "subtitle_provider", subtitle_provider)
+            if subtitle_provider != saved_provider:
+                _set_runtime_config("app", "subtitle_provider", subtitle_provider)
             if subtitle_provider == "ai_nodes_platform":
                 st.caption(tr("AI Nodes Platform ASR uses sentence timing."))
             font_names = get_all_fonts()

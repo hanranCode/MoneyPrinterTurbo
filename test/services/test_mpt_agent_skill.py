@@ -488,6 +488,47 @@ class TestMptAgentSkill(unittest.TestCase):
         self.assertIsNotNone(cli_sources)
         self.assertEqual(set(mpt_agent.SUPPORTED_SOURCES), cli_sources)
 
+    def test_ai_nodes_material_and_llm_share_environment_requirements(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = Path(temp_dir) / "config.toml"
+            config.write_text('[app]\nllm_provider = "ai_nodes_platform"\n', encoding="utf-8")
+            for source in ("ai_nodes_image", "ai_nodes_video"):
+                with self.subTest(source=source):
+                    args = ["--video-source", source]
+                    with patch.dict(os.environ, {}, clear=True):
+                        provider, missing = mpt_agent.missing_config(config, args)
+                        output = io.StringIO()
+                        with redirect_stdout(output):
+                            mpt_agent.report_missing_config(provider, missing)
+                        self.assertEqual(missing, list(mpt_agent.AI_NODES_CONNECTION_ENV))
+                        self.assertIn("AI_NODES_CONNECTION_ENV=", output.getvalue())
+                        self.assertNotIn("LLM_PROVIDER_OPTIONS_BEGIN", output.getvalue())
+                    with patch.dict(os.environ, {
+                        "AI_NODES_BASE_URL": "https://platform.example",
+                        "AI_NODES_APP_ID": "scoped-app",
+                        "AI_NODES_API_KEY": "fixture-key",
+                    }, clear=True):
+                        self.assertEqual(mpt_agent.missing_config(config, args), ("ai_nodes_platform", []))
+
+    def test_ai_nodes_key_stays_outside_config_and_provider_selection_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = Path(temp_dir) / "config.toml"
+            config.write_text('[app]\nllm_provider = "moonshot"\nmoonshot_api_key = "fixture"\n', encoding="utf-8")
+            with patch.dict(os.environ, {
+                "MPT_LLM_PROVIDER": "ai_nodes_platform",
+                "MPT_LLM_API_KEY": "never-write-this-value",
+                "MPT_LLM_BASE_URL": "https://platform.example",
+                "MPT_LLM_MODEL_NAME": "deepseek-flash",
+            }, clear=True):
+                mpt_agent.apply_environment_config(config)
+                self.assertEqual(mpt_agent.reuse_existing_llm_provider(config), "ai_nodes_platform")
+                self.assertEqual(os.environ["AI_NODES_LLM_MODEL"], "deepseek-flash")
+            content = config.read_text(encoding="utf-8")
+            self.assertNotIn("never-write-this-value", content)
+            self.assertNotIn("ai_nodes_platform_api_key", content)
+            self.assertNotIn("ai_nodes_platform_base_url", content)
+            self.assertIn('llm_provider = "ai_nodes_platform"', content)
+
     def test_seedance_source_requires_key_and_explicit_charge_confirmation(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "config.toml"

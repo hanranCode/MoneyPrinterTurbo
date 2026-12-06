@@ -45,8 +45,13 @@ SUPPORTED_SOURCES = {
     "openai_image",
     "codex_image",
     "useapi_image",
+    "ai_nodes_image",
+    "ai_nodes_video",
     "local",
 }
+AI_NODES_LLM_PROVIDER = "ai_nodes_platform"
+AI_NODES_MATERIAL_SOURCES = {"ai_nodes_image", "ai_nodes_video"}
+AI_NODES_CONNECTION_ENV = ("AI_NODES_BASE_URL", "AI_NODES_APP_ID", "AI_NODES_API_KEY")
 VOLCENGINE_ARK_API_KEY_URL = (
     "https://console.volcengine.com/ark/region:ark+cn-beijing/apikey"
 )
@@ -312,15 +317,19 @@ def apply_environment_config(config_path: Path) -> None:
     if os.environ.get("MPT_LLM_PROVIDER", "").strip():
         text = _replace_config_value(text, "llm_provider", provider)
         changes.append("llm_provider")
-    if llm_key:
+    if llm_key and provider != AI_NODES_LLM_PROVIDER:
         text = _replace_config_value(text, f"{provider}_api_key", llm_key)
         changes.append(f"{provider}_api_key")
-    if base_url:
+    if base_url and provider != AI_NODES_LLM_PROVIDER:
         text = _replace_config_value(text, f"{provider}_base_url", base_url)
         changes.append(f"{provider}_base_url")
     if model_name:
-        text = _replace_config_value(text, f"{provider}_model_name", model_name)
-        changes.append(f"{provider}_model_name")
+        if provider == AI_NODES_LLM_PROVIDER:
+            if not os.environ.get("AI_NODES_LLM_MODEL", "").strip():
+                os.environ["AI_NODES_LLM_MODEL"] = model_name
+        else:
+            text = _replace_config_value(text, f"{provider}_model_name", model_name)
+            changes.append(f"{provider}_model_name")
     if pexels_key:
         text = _replace_config_value(text, "pexels_api_keys", [pexels_key])
         changes.append("pexels_api_keys")
@@ -349,12 +358,15 @@ def apply_environment_config(config_path: Path) -> None:
     if jalapeno_video_key:
         text = _replace_config_value(text, "jalapeno_video_api_key", jalapeno_video_key)
         changes.append("jalapeno_video_api_key")
-    config_path.write_text(text, encoding="utf-8")
-    log("updated configuration fields: " + ", ".join(changes))
+    if changes:
+        config_path.write_text(text, encoding="utf-8")
+        log("updated configuration fields: " + ", ".join(changes))
 
 
 def _provider_is_ready(text: str, provider: str) -> bool:
     """Return whether a provider has enough configuration to generate."""
+    if provider == AI_NODES_LLM_PROVIDER:
+        return all(os.environ.get(name, "").strip() for name in AI_NODES_CONNECTION_ENV)
     if provider == "kimi_code":
         # 不需要 API Key，但需要 WebUI「使用 Kimi 登录」后写入的 OAuth 凭证；
         # 没有凭证时不能当作就绪，否则生成会在运行时才报未授权。
@@ -386,7 +398,7 @@ def reuse_existing_llm_provider(config_path: Path) -> str:
     """
     text = config_path.read_text(encoding="utf-8")
     current_provider = (_plain_config_value(text, "llm_provider") or "moonshot").lower()
-    if _provider_is_ready(text, current_provider):
+    if _provider_is_ready(text, current_provider) or current_provider == AI_NODES_LLM_PROVIDER:
         return current_provider
 
     reusable_providers = (
@@ -442,8 +454,9 @@ def missing_config(config_path: Path, cli_args: list[str]) -> tuple[str, list[st
     provider = (_plain_config_value(text, "llm_provider") or "moonshot").lower()
     missing: list[str] = []
     needs_llm = _requires_llm(cli_args)
-    if needs_llm and provider not in KEYLESS_LLM_PROVIDERS and not _has_configured_value(
-        _plain_config_value(text, f"{provider}_api_key")
+    if (
+        needs_llm and provider != AI_NODES_LLM_PROVIDER and provider not in KEYLESS_LLM_PROVIDERS
+        and not _has_configured_value(_plain_config_value(text, f"{provider}_api_key"))
     ):
         missing.append(f"{provider}_api_key")
     if needs_llm and provider == "kimi_code" and not _provider_is_ready(text, provider):
@@ -458,6 +471,12 @@ def missing_config(config_path: Path, cli_args: list[str]) -> tuple[str, list[st
     source = selected_video_source(cli_args)
     if source not in SUPPORTED_SOURCES:
         raise SkillError(f"unsupported video source: {source}")
+    if (
+        (needs_llm and provider == AI_NODES_LLM_PROVIDER)
+        or source in AI_NODES_MATERIAL_SOURCES
+        or _last_cli_value(cli_args, "--voice-name").startswith("ai-nodes:")
+    ):
+        missing.extend(name for name in AI_NODES_CONNECTION_ENV if not os.environ.get(name, "").strip())
     if source == "local" and not has_cli_option(cli_args, "--video-materials"):
         raise SkillError(
             "Local video source requires --video-materials pointing to a "
@@ -574,7 +593,7 @@ def missing_config(config_path: Path, cli_args: list[str]) -> tuple[str, list[st
         for field in ("openai_image_base_url", "openai_image_model"):
             if not _has_configured_value(_plain_config_value(text, field)):
                 missing.append(field)
-    elif source != "local":
+    elif source != "local" and source not in AI_NODES_MATERIAL_SOURCES:
         value = _plain_config_value(text, f"{source}_api_keys")
         if not _has_configured_value(value):
             missing.append(f"{source}_api_keys")
@@ -587,6 +606,8 @@ def report_missing_config(provider: str, missing: list[str]) -> int:
     print(f"LLM_PROVIDER={provider}")
     for field in missing:
         print(f"MISSING={field}")
+    if any(field in AI_NODES_CONNECTION_ENV for field in missing):
+        print("AI_NODES_CONNECTION_ENV=" + ", ".join(AI_NODES_CONNECTION_ENV))
     if any(
         field.endswith("_api_key")
         and field not in {

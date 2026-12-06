@@ -1,6 +1,16 @@
 {
   "Language": "Türkçe",
   "Translation": {
+    "llm_provider_label.ai_nodes_platform": "AI Nodes Platform",
+    "AI Nodes Platform Image": "AI Nodes Platform ile görsel üretimi",
+    "AI Nodes Platform Video": "AI Nodes Platform ile video üretimi",
+    "AI Nodes Platform TTS": "AI Nodes Platform ile seslendirme",
+    "AI Nodes Platform ASR": "AI Nodes Platform ile konuşma tanıma",
+    "Subtitle Provider": "Altyazı sağlayıcısı",
+    "Voice ID": "Ses kimliği",
+    "AI Nodes Platform ASR uses sentence timing.": "AI Nodes Platform, altyazı zamanlarını cümle bazında belirler.",
+    "AI Nodes Platform creates one asset for this task.": "AI Nodes Platform bu görev için bir medya dosyası oluşturur.",
+    "AI Nodes Platform credentials are configured by the server operator.": "AI Nodes Platform kimlik bilgilerini sunucu yöneticisi yapılandırır.",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "ChatGPT'ye kodla bağlan",
     "codex.oauth.disconnect": "ChatGPT bağlantısını kes",

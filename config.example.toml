@@ -687,7 +687,7 @@ subtitle_provider = "edge"
 
 # AI Nodes Platform connection credentials come from AI_NODES_BASE_URL,
 # AI_NODES_APP_ID and AI_NODES_API_KEY. Keep secrets out of config.toml.
-# ai_nodes_platform_model_name = "deepseek-flash"
+ai_nodes_platform_model_name = ""
 # ai_nodes_tts_profile = "minimax-tts-v2"
 # ai_nodes_asr_profile = "local-asr-v2"
 

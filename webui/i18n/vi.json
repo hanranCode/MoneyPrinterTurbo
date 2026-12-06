@@ -1,6 +1,16 @@
 {
   "Language": "Tiếng Việt",
   "Translation": {
+    "llm_provider_label.ai_nodes_platform": "AI Nodes Platform",
+    "AI Nodes Platform Image": "Tạo ảnh bằng AI Nodes Platform",
+    "AI Nodes Platform Video": "Tạo video bằng AI Nodes Platform",
+    "AI Nodes Platform TTS": "Lồng tiếng bằng AI Nodes Platform",
+    "AI Nodes Platform ASR": "Chuyển lời nói thành văn bản với AI Nodes Platform",
+    "Subtitle Provider": "Nhà cung cấp phụ đề",
+    "Voice ID": "ID giọng nói",
+    "AI Nodes Platform ASR uses sentence timing.": "AI Nodes Platform đặt mốc thời gian phụ đề theo từng câu.",
+    "AI Nodes Platform creates one asset for this task.": "AI Nodes Platform tạo một tệp phương tiện cho tác vụ này.",
+    "AI Nodes Platform credentials are configured by the server operator.": "Quản trị viên máy chủ cấu hình thông tin xác thực của AI Nodes Platform.",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "Kết nối ChatGPT bằng mã",
     "codex.oauth.disconnect": "Ngắt kết nối ChatGPT",

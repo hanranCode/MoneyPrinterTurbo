@@ -1,6 +1,16 @@
 {
   "Language": "Bahasa Indonesia",
   "Translation": {
+    "llm_provider_label.ai_nodes_platform": "AI Nodes Platform",
+    "AI Nodes Platform Image": "Gambar dengan AI Nodes Platform",
+    "AI Nodes Platform Video": "Video dengan AI Nodes Platform",
+    "AI Nodes Platform TTS": "Sulih suara dengan AI Nodes Platform",
+    "AI Nodes Platform ASR": "Transkripsi dengan AI Nodes Platform",
+    "Subtitle Provider": "Penyedia subtitel",
+    "Voice ID": "ID suara",
+    "AI Nodes Platform ASR uses sentence timing.": "AI Nodes Platform mengatur waktu subtitel per kalimat.",
+    "AI Nodes Platform creates one asset for this task.": "AI Nodes Platform menghasilkan satu aset untuk tugas ini.",
+    "AI Nodes Platform credentials are configured by the server operator.": "Kredensial AI Nodes Platform dikonfigurasi oleh administrator server.",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "Hubungkan ChatGPT dengan kode",
     "codex.oauth.disconnect": "Putuskan ChatGPT",

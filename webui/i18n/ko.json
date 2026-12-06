@@ -1,6 +1,16 @@
 {
   "Language": "한국어",
   "Translation": {
+    "llm_provider_label.ai_nodes_platform": "AI Nodes Platform",
+    "AI Nodes Platform Image": "AI Nodes Platform 이미지 생성",
+    "AI Nodes Platform Video": "AI Nodes Platform 영상 생성",
+    "AI Nodes Platform TTS": "AI Nodes Platform 음성 합성",
+    "AI Nodes Platform ASR": "AI Nodes Platform 음성 인식",
+    "Subtitle Provider": "자막 제공업체",
+    "Voice ID": "음성 ID",
+    "AI Nodes Platform ASR uses sentence timing.": "AI Nodes Platform은 문장 단위로 자막 시간을 지정합니다.",
+    "AI Nodes Platform creates one asset for this task.": "AI Nodes Platform은 이 작업에 사용할 미디어 파일 하나를 생성합니다.",
+    "AI Nodes Platform credentials are configured by the server operator.": "AI Nodes Platform 인증 정보는 서버 관리자가 설정합니다.",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "코드로 ChatGPT 연결",
     "codex.oauth.disconnect": "ChatGPT 연결 해제",

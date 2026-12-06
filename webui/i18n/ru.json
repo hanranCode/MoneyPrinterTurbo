@@ -1,6 +1,16 @@
 {
   "Language": "Русский",
   "Translation": {
+    "llm_provider_label.ai_nodes_platform": "AI Nodes Platform",
+    "AI Nodes Platform Image": "Изображения через AI Nodes Platform",
+    "AI Nodes Platform Video": "Видео через AI Nodes Platform",
+    "AI Nodes Platform TTS": "Озвучка через AI Nodes Platform",
+    "AI Nodes Platform ASR": "Распознавание речи через AI Nodes Platform",
+    "Subtitle Provider": "Поставщик субтитров",
+    "Voice ID": "Идентификатор голоса",
+    "AI Nodes Platform ASR uses sentence timing.": "AI Nodes Platform задаёт время показа субтитров по предложениям.",
+    "AI Nodes Platform creates one asset for this task.": "AI Nodes Platform создаёт один медиафайл для этой задачи.",
+    "AI Nodes Platform credentials are configured by the server operator.": "Учётные данные AI Nodes Platform настраивает администратор сервера.",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "Подключить ChatGPT по коду",
     "codex.oauth.disconnect": "Отключить ChatGPT",

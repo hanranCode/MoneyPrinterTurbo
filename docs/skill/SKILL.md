@@ -118,6 +118,11 @@ MPT_INFISTAR_VIDEO_API_KEY
 MPT_JALAPENO_VIDEO_API_KEY
 ```
 
+When `AI_NODES_CONNECTION_ENV` is present, use the AI Nodes Platform-enabled
+fork checkout as `--root` and supply the listed `AI_NODES_*` fields through
+the process environment. This also applies to `ai_nodes_image`, `ai_nodes_video`,
+and `ai-nodes:` voices. Keep the application key in the environment.
+
 When `SEEDANCE_CHARGE_CONFIRMATION_REQUIRED` is present, explain that every
 generated Seedance clip creates a paid Ark task. Only after the user explicitly
 confirms, rerun with `--confirm-seedance-charge`; never add this flag silently.

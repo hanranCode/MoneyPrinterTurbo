@@ -1,6 +1,16 @@
 {
   "Language": "Azərbaycan dili",
   "Translation": {
+    "llm_provider_label.ai_nodes_platform": "AI Nodes Platform",
+    "AI Nodes Platform Image": "AI Nodes Platform şəkil yaratma",
+    "AI Nodes Platform Video": "AI Nodes Platform video yaratma",
+    "AI Nodes Platform TTS": "AI Nodes Platform səsləndirmə",
+    "AI Nodes Platform ASR": "AI Nodes Platform subtitr transkripsiyası",
+    "Subtitle Provider": "Subtitr xidməti",
+    "Voice ID": "Səs ID-si",
+    "AI Nodes Platform ASR uses sentence timing.": "AI Nodes Platform subtitrlərin vaxtını cümlələrə əsasən təyin edir.",
+    "AI Nodes Platform creates one asset for this task.": "AI Nodes Platform bu tapşırıq üçün bir media faylı yaradır.",
+    "AI Nodes Platform credentials are configured by the server operator.": "AI Nodes Platform giriş məlumatlarını server inzibatçısı konfiqurasiya edir.",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "ChatGPT-yə kodla qoşul",
     "codex.oauth.disconnect": "ChatGPT bağlantısını kəs",

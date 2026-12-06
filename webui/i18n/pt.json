@@ -1,6 +1,16 @@
 {
   "Language": "Português",
   "Translation": {
+    "llm_provider_label.ai_nodes_platform": "AI Nodes Platform",
+    "AI Nodes Platform Image": "Imagens com AI Nodes Platform",
+    "AI Nodes Platform Video": "Vídeos com AI Nodes Platform",
+    "AI Nodes Platform TTS": "Narração com AI Nodes Platform",
+    "AI Nodes Platform ASR": "Transcrição com AI Nodes Platform",
+    "Subtitle Provider": "Provedor de legendas",
+    "Voice ID": "ID da voz",
+    "AI Nodes Platform ASR uses sentence timing.": "A AI Nodes Platform sincroniza as legendas por frase.",
+    "AI Nodes Platform creates one asset for this task.": "A AI Nodes Platform gera um arquivo de mídia para esta tarefa.",
+    "AI Nodes Platform credentials are configured by the server operator.": "O administrador do servidor configura as credenciais da AI Nodes Platform.",
     "llm_provider_label.openai_codex": "OpenAI - Codex",
     "codex.oauth.login": "Conectar ChatGPT com um código",
     "codex.oauth.disconnect": "Desconectar ChatGPT",

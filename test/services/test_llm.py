@@ -947,7 +947,7 @@ class TestLiteLLMProvider(unittest.TestCase):
         self.assertIn("offer ends December 31, 2026", en_kimi_tips)
 
     def test_required_api_key_providers_have_clickable_entry_points(self):
-        """需要密钥的 Provider 必须提供统一申请入口，避免 WebUI 只给出文字。"""
+        """在 WebUI 中要求用户填写密钥的 Provider 必须提供申请入口。"""
         i18n_dir = Path(__file__).parent.parent.parent / "webui" / "i18n"
         locale_translations = {
             locale_file.stem: json.loads(locale_file.read_text(encoding="utf-8"))[
@@ -957,7 +957,7 @@ class TestLiteLLMProvider(unittest.TestCase):
         }
 
         for provider in LLM_PROVIDER_REGISTRY:
-            if provider.requires_api_key:
+            if provider.requires_api_key and provider.show_api_key:
                 api_key_url = provider.effective_api_key_url()
                 self.assertTrue(api_key_url, provider.provider_id)
                 self.assertTrue(

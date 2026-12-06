@@ -185,26 +185,14 @@ def test_grouped_video_source_keeps_groups_and_accessible_label_binding():
             "AI Image",
             "Local Files",
         ]
-        assert [
-            option["value"] for group in data["groups"] for option in group["options"]
-        ] == [
-            "pexels",
-            "pixabay",
-            "coverr",
-            "aigei",
-            "metaso_minimax",
-            "ofox",
-            "loomloom",
-            "volcengine_seedance",
-            "infistar",
-            "jalapeno",
-            "wavespeed",
-            "muapi",
-            "useapi",
-            "openai_image",
-            "codex_image",
-            "useapi_image",
-            "local",
+        assert [[option["value"] for option in group["options"]] for group in data["groups"]] == [
+            ["pexels", "pixabay", "coverr", "aigei"],
+            [
+                "metaso_minimax", "ofox", "loomloom", "volcengine_seedance",
+                "infistar", "jalapeno", "wavespeed", "muapi", "useapi", "ai_nodes_video",
+            ],
+            ["openai_image", "codex_image", "useapi_image", "ai_nodes_image"],
+            ["local"],
         ]
 
         # AppTest 当前不会暴露 Components v2 的内部 DOM，因此同时校验组件声明
