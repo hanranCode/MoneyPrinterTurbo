@@ -1,24 +1,57 @@
 # AI Nodes Platform API 适配清单
 
-验收使用体验应用的短期限量 Key 和合成输入。表中「真实通过」表示已验证返回值或归档产物。
+验收使用体验应用的 Key 和合成输入。新部署 Key 已在家庭 Kubernetes 的 WebUI 和 API 启用。表中记录实际生成、归档复验或接口预检的结果。
 
 | MoneyPrinterTurbo 入口 | 平台 API | 模型或档位 | 验收结果 |
 | --- | --- | --- | --- |
-| 生成视频文案 | `POST /v1/chat/completions` | `deepseek-flash` | 真实通过，返回完整文案 |
+| 生成视频文案 | `POST /v1/chat/completions` | `deepseek-flash` | 家庭部署的 `POST /api/v1/scripts` 真实生成，返回 117 字中文旁白 |
 | 生成素材关键词 | `POST /v1/chat/completions` | `deepseek-flash` | 真实通过，应用将响应解析为关键词列表 |
-| 从提示词生成图片素材 | v2 异步任务 `media.image_generation.h3.v2` | `minimax-h3-image-text` | 真实通过，按原任务下载并检查了 1024×1024 PNG |
-| 从提示词生成视频素材 | v2 异步任务 `media.video_generation.v2` | `minimax-h3-text` | 真实通过，下载并检查了 4.46 秒 H.264 视频，1344×768 |
-| 将配音转成字幕 | `POST /api/v2/assets`、`PUT /api/v2/assets/{id}/content`，再提交 `speech.asr.v2` | `local-asr-v2`（SenseVoice） | 真实通过，下载平台生成的分段 SRT 和时间码 |
-| 自动配音 | v2 异步任务 `speech.tts.v2` | 默认 `minimax-tts-v2`，支持配置档位和音色 | 本地契约测试通过。体验应用没有可执行 TTS 档位，生产验收发起 0 次推理 |
+| 从提示词生成图片素材 | v2 异步任务 `media.image_generation.h3.v2` | `minimax-h3-image-text` | 家庭部署下载并完整解码原任务的 1024×1024 PNG |
+| 从提示词生成视频素材 | v2 异步任务 `media.video_generation.v2` | `minimax-h3-text` | 家庭部署复验原任务的 4.46 秒 H.264/AAC 视频，1344×768 |
+| 将配音转成字幕 | `POST /api/v2/assets`、`PUT /api/v2/assets/{id}/content`，再提交 `speech.asr.v2` | `local-asr-v2`（SenseVoice） | 家庭部署下载并校验原任务的识别 JSON、文本及分段 SRT |
+| 自动配音 | v2 异步任务 `speech.tts.v2` | `sherpa-melo-zh-v2`，固定中文音色 `melo-zh-cn-v1` | 家庭部署 `POST /api/v1/audio` 真实合成。平台归档 WAV，MoneyPrinterTurbo 输出 4.31 秒、44.1 kHz 单声道 MP3 |
 
 文本模型由 `GET /v1/models` 列出。异步任务通过 `GET /api/v2/capabilities` 发现应用可执行的档位，经 `POST /api/v2/preflights` 预检、`POST /api/v2/tasks` 幂等提交、`GET /api/v2/tasks/{id}` 查询，再从平台同源资产路径下载和校验产物。
 
-H3 的成片入口为素材排队与生成预留 30 分钟。重跑同一任务时使用已保存的提交收据，可查询原任务。已用本轮平台返回的视频素材在家庭 PC 的隔离容器生成 1920×1080 H.264 成片。
+另以既有 Unified Canary 身份单次实测平台同步 `POST /v1/audio/speech`。MiniMax 返回 3.924 秒、32 kHz 单声道 16 位 PCM WAV。家庭部署通过体验应用使用 Sherpa 的 v2 原生配音。
+
+## 平台 v2 扩展能力
+
+体验应用的目录确认以下档位均可执行。参考图生图使用 `media.image_generation.h3.v2`，首帧和首尾帧使用 `media.video_generation.v2`，参考视频使用 `media.video_reference_generation.v2`，超分和对口型分别使用 `media.super_resolution.v2` 和 `media.lipsync.v2`。
+
+| 能力 | 档位 | 合成测试输入 | 当前验收 |
+| --- | --- | --- | --- |
+| H3 参考图生图 | `minimax-h3-image-edit` | 参考图、提示词 | 真实生成并解码 1024×1024 PNG，输出像素与参考图不同 |
+| H3 首帧生视频 | `minimax-h3-first-frame` | 首帧、提示词 | 真实生成并解码 4.46 秒带声 H.264 MP4，1344×768 |
+| H3 首尾帧生视频 | `minimax-h3-keyframes-r3` | 首帧、尾帧、提示词 | 真实生成并解码 4.46 秒带声 H.264 MP4，1344×768 |
+| H3 参考视频生成 | `minimax-h3-ref2va` | 参考视频、提示词 | 真实生成并解码 4.46 秒带声 H.264 MP4，1344×768 |
+| 图片超分 | `image-1080p` | 640×360 合成图 | 首次排队超时。恢复后真实生成并解码 1920×1080 PNG |
+| 视频超分 | `video-1080p-base` | 640×360 合成短视频 | 真实生成并解码 3.01 秒 1920×1080 H.264/AAC MP4 |
+| Ditto 对口型 | `ditto-v1` | 合成人像、语音 | 真实生成并解码 3.24 秒 H.264/AAC MP4 |
+| MuseTalk 对口型 | `musetalk-v1` | 合成人像、语音 | 真实生成并解码 3.22 秒 H.264/AAC MP4 |
+
+## 平台旧版 API 兼容性
+
+下列平台 v1 能力均以合成输入通过了 schema 读取、`POST /api/tasks/preflight` 和真实推理。产物均通过归档下载、SHA-256 校验和完整解码。MoneyPrinterTurbo 的异步媒体接入使用平台 v2。
+
+| 能力 | 测试输入 | 实际产物 |
+| --- | --- | --- |
+| Qwen 文生图 `media.image_generation.v1` | 提示词 | 512×512 PNG |
+| Qwen 图像编辑 `media.image_edit.v1` | 合成参考图、提示词 | 512×512 PNG，像素与参考图不同 |
+| 超分 `media.super_resolution.v1` | 合成图或短视频、1080p 目标 | 1920×1080 PNG，以及 2 秒、30 fps 的 1920×1080 H.264 MP4 |
+| Wan Animate `media.character_animation.v1` | 单人全身参考图、全身驱动视频 | 512×512 H.264 MP4，30 fps、17 帧。首个半身样本返回 `PERSON_COUNT_UNSUPPORTED` |
+| Wan VACE `media.video_edit.v1` | 合成人像、Canny 控制视频、提示词 | 512×512 H.264 MP4，16 fps、17 帧 |
+
+## MoneyPrinterTurbo 素材处理
+
+H3 的成片入口为素材排队与生成预留 30 分钟。共享资源繁忙时，平台排队可能超过此时限。重跑同一任务时使用已保存的提交收据，继续查询原任务。已用平台返回的文生视频素材在家庭 PC 的隔离容器生成 1920×1080 H.264 成片。
+
+`app.services.ai_nodes_tasks.generate_image` 支持传入已上传的参考图资产 ID 和 `minimax-h3-image-edit` 档位。`generate_video` 支持传入首帧资产 ID 和 `minimax-h3-first-frame` 档位。WebUI 现有的 AI Nodes 素材入口使用文生图和文生视频档位。
 
 ## 启用
 
 在 WebUI 和 API 进程上设置 `AI_NODES_BASE_URL`、`AI_NODES_APP_ID`、`AI_NODES_API_KEY`。Base URL 使用平台 HTTPS origin，无需附加 `/v1`。若自有接入网关要求独立认证头，可设置 `AI_NODES_GATEWAY_AUTHORIZATION`。
 
-在 WebUI 的 LLM 设置中选择 **AI Nodes Platform**，在素材来源中选择 **AI Nodes Platform Image** 或 **AI Nodes Platform Video**。每次素材任务生成一个平台产物，沿用本地视频合成。配音中选择 **AI Nodes Platform TTS** 并填写档位支持的音色 ID，字幕中选择 **AI Nodes Platform ASR**。ASR 使用平台返回的分段时间码。
+在 WebUI 的 LLM 设置中选择 **AI Nodes Platform**，在素材来源中选择 **AI Nodes Platform Image** 或 **AI Nodes Platform Video**。每次素材任务生成一个平台产物，沿用本地视频合成。选择 **AI Nodes Platform TTS** 后，Sherpa 档位会显示固定音色 `melo-zh-cn-v1`，并按 240 字上限分段合成较长的旁白。可配置音色的档位提供音色 ID 输入框。字幕选择 **AI Nodes Platform ASR**，使用平台返回的分段时间码。
 
-CLI 素材来源为 `--video-source ai_nodes_image`、`--video-source ai_nodes_video`，配音使用 `--voice-name ai-nodes:<voice-id>`。字幕由 `config.toml` 的 `[app]` 下 `subtitle_provider = "ai_nodes_platform"` 启用。可通过 `AI_NODES_LLM_MODEL`、`AI_NODES_TTS_PROFILE` 和 `AI_NODES_ASR_PROFILE` 覆盖档位。
+CLI 素材来源为 `--video-source ai_nodes_image`、`--video-source ai_nodes_video`，Sherpa 配音使用 `--voice-name ai-nodes:melo-zh-cn-v1`。字幕由 `config.toml` 的 `[app]` 下 `subtitle_provider = "ai_nodes_platform"` 启用。可通过 `AI_NODES_LLM_MODEL`、`AI_NODES_TTS_PROFILE` 和 `AI_NODES_ASR_PROFILE` 覆盖模型或档位。
