@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 
 DEFAULT_LLM_PROVIDER_ID = "moonshot"
+AI_NODES_PLATFORM_PROVIDER_ID = "ai_nodes_platform"
 
 
 @dataclass(frozen=True, slots=True)
@@ -654,6 +655,16 @@ LLM_PROVIDER_REGISTRY = (
         "LiteLLM",
         adapter="litellm",
         default_model="openai/gpt-4o-mini",
+        requires_api_key=False,
+        requires_base_url=False,
+        show_api_key=False,
+        show_base_url=False,
+    ),
+    LLMProviderSpec(
+        AI_NODES_PLATFORM_PROVIDER_ID,
+        "AI Nodes Platform",
+        adapter=AI_NODES_PLATFORM_PROVIDER_ID,
+        default_model="deepseek-flash",
         requires_api_key=False,
         requires_base_url=False,
         show_api_key=False,

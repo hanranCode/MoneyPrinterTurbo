@@ -1,7 +1,9 @@
+import hashlib
 import json
 import os.path
 import tempfile
 import threading
+from pathlib import Path
 from timeit import default_timer as timer
 
 try:
@@ -14,7 +16,11 @@ from app.config import config
 from app.models import const
 from app.utils import utils
 from app.utils.subtitle_reader import file_to_subtitles as file_to_subtitles
-from app.utils.subtitle_writer import write_subtitle_file
+from app.utils.subtitle_writer import (
+    has_subtitle_cue,
+    staged_subtitle_file,
+    write_subtitle_file,
+)
 
 model_size = config.whisper.get("model_size", "large-v3")
 device = config.whisper.get("device", "cpu")
@@ -181,6 +187,115 @@ def create(
     write_subtitle_file(subtitle_file, sub)
     if log_details:
         logger.info(f"subtitle file created: {subtitle_file}")
+
+
+def _ai_nodes_asr_parameters(client, profile_id):
+    from app.services.ai_nodes_tasks import select_profile
+
+    profile = select_profile(client, "speech.asr.v2", profile_id)
+    parameters = profile.get("parameters", [])
+    fixed = profile.get("fixed_parameters", {})
+    requests_timestamps = "include_timestamps" in parameters
+    if not requests_timestamps and fixed.get("include_timestamps") is not True:
+        raise ValueError("The selected AI Nodes Platform ASR profile does not provide timed subtitles.")
+    request_parameters = {"include_timestamps": True} if requests_timestamps else {}
+    if "language" in parameters:
+        request_parameters["language"] = "auto"
+    return request_parameters
+
+
+def _ai_nodes_asr_input(client, audio_file, profile_id, receipt_path):
+    """Bind a caption request to one byte-verified platform upload."""
+    if receipt_path is None:
+        parameters = _ai_nodes_asr_parameters(client, profile_id)
+        return client.upload_asset(audio_file), parameters
+
+    from app.services.ai_nodes_platform import AINodesPlatformError
+    from app.services.ai_nodes_tasks import write_receipt
+
+    input_receipt = Path(receipt_path).with_suffix(".input.json")
+    with Path(audio_file).open("rb") as source:
+        identity = {
+            "profile_id": profile_id,
+            "sha256": hashlib.file_digest(source, "sha256").hexdigest(),
+            "bytes": os.fstat(source.fileno()).st_size,
+        }
+
+    def recover():
+        try:
+            previous = json.loads(input_receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise AINodesPlatformError(
+                "Could not read the existing AI Nodes Platform ASR input receipt."
+            ) from error
+        if not isinstance(previous, dict) or previous.get("identity") != identity:
+            raise ValueError("The audio or profile does not match the existing ASR input receipt.")
+        if not isinstance(previous.get("parameters"), dict):
+            raise ValueError("The existing ASR input receipt has invalid parameters.")
+        asset_id = previous.get("asset_id")
+        if not asset_id:
+            raise AINodesPlatformError(
+                "The original ASR upload was not confirmed. Its receipt has no asset ID."
+            )
+        try:
+            asset = client.get_asset(asset_id)
+        except (OSError, RuntimeError, ValueError) as error:
+            raise AINodesPlatformError(f"Could not read the original ASR asset {asset_id}.") from error
+        if (
+            asset.get("id") != asset_id or asset.get("status") != "ready"
+            or asset.get("sha256") != identity["sha256"] or asset.get("bytes") != identity["bytes"]
+        ):
+            raise AINodesPlatformError(
+                f"The original ASR asset {asset_id} is not ready with the expected audio bytes."
+            )
+        return asset_id, previous["parameters"]
+
+    if input_receipt.exists():
+        return recover()
+    receipt = {"identity": identity, "parameters": _ai_nodes_asr_parameters(client, profile_id)}
+    try:
+        write_receipt(input_receipt, receipt, create=True)
+    except FileExistsError:
+        return recover()
+
+    def remember_asset(asset_id):
+        receipt["asset_id"] = asset_id
+        write_receipt(input_receipt, receipt)
+
+    try:
+        client.upload_asset(audio_file, on_reserved=remember_asset)
+    except (OSError, RuntimeError, ValueError) as error:
+        if asset_id := receipt.get("asset_id"):
+            raise AINodesPlatformError(
+                f"The ASR upload was not confirmed for original asset {asset_id}."
+            ) from error
+        raise
+    return recover()
+
+
+def create_ai_nodes_subtitle(audio_file, subtitle_file, *, word_level=False, receipt_path=None):
+    """Download platform-generated SRT without estimating the speech timing."""
+    from app.services.ai_nodes_platform import get_client
+    from app.services.ai_nodes_tasks import download_artifact, run_capability
+
+    profile_id = os.environ.get("AI_NODES_ASR_PROFILE", "").strip() or str(
+        config.app.get("ai_nodes_asr_profile") or "local-asr-v2"
+    ).strip()
+    if word_level:
+        logger.warning("AI Nodes Platform ASR uses the profile's timed subtitle segments")
+    client = get_client()
+    asset_id, request_parameters = _ai_nodes_asr_input(client, audio_file, profile_id, receipt_path)
+    task = run_capability(
+        client, "speech.asr.v2", inputs={"audio": {"asset_id": asset_id}},
+        parameters=request_parameters, profile_id=profile_id, receipt_path=receipt_path,
+    )
+    with staged_subtitle_file(subtitle_file) as staged:
+        download_artifact(client, task, "subtitles_srt", staged, max_bytes=1_000_000)
+        cues = file_to_subtitles(staged)
+        if not cues or not all(has_subtitle_cue(timing) and text for _, timing, text in cues):
+            raise ValueError("AI Nodes Platform ASR did not return usable timed subtitle cues.")
+        os.replace(staged, subtitle_file)
+    return subtitle_file
 
 
 def transcribe_audio_bytes(audio_bytes: bytes) -> str:

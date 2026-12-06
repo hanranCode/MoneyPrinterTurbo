@@ -11,6 +11,7 @@ from app.config import config
 from app.models.llm_provider import LLM_PROVIDER_REGISTRY
 from app.services import (
     aigei,
+    ai_nodes_platform,
     infistar_video,
     jalapeno_video,
     loomloom,
@@ -48,6 +49,10 @@ def configured_llm_providers(settings, oauth_status):
     """Return registry IDs with locally configured required fields/credentials."""
     configured = []
     for provider in LLM_PROVIDER_REGISTRY:
+        if provider.provider_id == "ai_nodes_platform":
+            if ai_nodes_platform.configured():
+                configured.append(provider.provider_id)
+            continue
         key = _text(settings.get(provider.config_key("api_key")))
         saved_model = _text(settings.get(provider.config_key("model_name")))
         saved_base = _text(settings.get(provider.config_key("base_url")))
@@ -106,6 +111,8 @@ def configured_material_providers(settings, groups, codex_connected=False):
             "muapi": muapi.is_enabled(settings),
             "useapi": useapi.is_enabled(settings),
             "useapi_image": useapi.is_enabled(settings),
+            "ai_nodes_image": ai_nodes_platform.configured(),
+            "ai_nodes_video": ai_nodes_platform.configured(),
             "openai_image": material.is_openai_image_enabled(settings),
             "codex_image": bool(
                 codex_connected and _text(settings.get("codex_image_model_name"))

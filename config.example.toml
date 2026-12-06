@@ -680,10 +680,16 @@ pollinations_model_name = ""
 mimo_tts_model_name = "mimo-v2.5-tts"
 mimo_tts_style_prompt = "请用自然、清晰、适合短视频旁白的语气朗读。"
 
-# Subtitle provider: "edge" or "whisper". Whisper is loaded only when selected
+# Subtitle provider: "edge", "whisper", or "ai_nodes_platform". Whisper is loaded only when selected
 # explicitly; Edge failures do not trigger an automatic Whisper model download.
 # Leave empty to skip generation.
 subtitle_provider = "edge"
+
+# AI Nodes Platform connection credentials come from AI_NODES_BASE_URL,
+# AI_NODES_APP_ID and AI_NODES_API_KEY. Keep secrets out of config.toml.
+# ai_nodes_platform_model_name = "deepseek-flash"
+# ai_nodes_tts_profile = "minimax-tts-v2"
+# ai_nodes_asr_profile = "local-asr-v2"
 
 # FFmpeg is normally downloaded and detected automatically. If detection fails,
 # download it from https://www.gyan.dev/ffmpeg/builds/ and set the executable.

@@ -49,6 +49,7 @@ from app.services import bgm as bgm_service
 from app.services import material_upload as material_upload_service
 from app.services import (
     aigei,
+    ai_nodes_platform,
     cache_manager,
     llm,
     loomloom,
@@ -148,10 +149,12 @@ VIDEO_SOURCE_GROUPS = {
         "wavespeed",
         "muapi",
         "useapi",
+        "ai_nodes_video",
     ),
-    "ai_image": ("openai_image", "codex_image", "useapi_image"),
+    "ai_image": ("openai_image", "codex_image", "useapi_image", "ai_nodes_image"),
     "local": ("local",),
 }
+AI_NODES_MEDIA_SOURCES = frozenset({"ai_nodes_image", "ai_nodes_video"})
 # Upload-Post 的 API Key 与发布用户分别在两个页面管理，并且发布用户名称
 # 不等于登录邮箱。集中维护入口可以避免多语言文案各自硬编码 URL 后发生偏差，
 # 也方便用户从 WebUI 直接完成首次配置和后续账号维护。
@@ -3441,6 +3444,8 @@ def _material_provider_labels():
         "openai_image": tr("OpenAI Compatible Text-to-Image"),
         "codex_image": tr("codex.image.label"),
         "useapi_image": tr("useapi.net Nano Banana Images"),
+        "ai_nodes_image": tr("AI Nodes Platform Image"),
+        "ai_nodes_video": tr("AI Nodes Platform Video"),
         "local": tr("Local file"),
     }
 
@@ -3628,7 +3633,9 @@ def _save_settings_api_keys(config_key, widget_key):
 
 def _render_material_provider_settings(provider):
     app_settings = config.snapshot_config_with_pending(config.app)
-    if provider == "aigei":
+    if provider in AI_NODES_MEDIA_SOURCES:
+        st.caption(tr("AI Nodes Platform credentials are configured by the server operator."))
+    elif provider == "aigei":
         label = tr("Aigei API Key")
         api_key_link = tr("Aigei API Key Link").format(
             url=f"https://www.aigei.com/open/console/apikey?{AIGEI_WEBUI_UTM}&utm_content=api_key",
@@ -6220,6 +6227,10 @@ def _render_video_settings(panel, params):
                 st.caption(tr("useapi.net AI Video Help"))
             if params.video_source == "useapi_image":
                 st.caption(tr("useapi.net Nano Banana Images Help"))
+            if params.video_source in AI_NODES_MEDIA_SOURCES:
+                st.caption(tr("AI Nodes Platform creates one asset for this task."))
+                if not ai_nodes_platform.configured():
+                    st.warning(tr("AI Nodes Platform credentials are configured by the server operator."))
             if params.video_source == "local":
                 # Streamlit 的文件类型校验对扩展名大小写敏感，这里同时放行大小写两种形式。
                 local_file_types = sorted(
@@ -6364,7 +6375,7 @@ def _render_video_settings(panel, params):
             )
 
             if params.video_source in {
-                "local", "openai_image", "codex_image", "useapi_image"
+                "local", "openai_image", "codex_image", "useapi_image", "ai_nodes_image"
             }:
                 image_motion_labels = {
                     ImageMotion.static.value: tr("Static Image"),
@@ -8244,6 +8255,7 @@ def _render_audio_settings(panel, params):
                 ("kokoro", "Kokoro TTS"),
                 ("fish_audio", "Fish Audio TTS"),
                 ("voxcpm", "VoxCPM TTS"),
+                ("ai_nodes_platform", tr("AI Nodes Platform TTS")),
             ]
 
             tts_server_values = [server_value for server_value, _ in tts_servers]
@@ -8321,6 +8333,22 @@ def _render_audio_settings(panel, params):
                 filtered_voices = voice.get_fish_audio_voices()
             elif selected_tts_server == "voxcpm":
                 filtered_voices = voice.get_voxcpm_voices()
+            elif selected_tts_server == "ai_nodes_platform":
+                default_voice = os.environ.get(
+                    "AI_NODES_TTS_VOICE", voice.AI_NODES_TTS_DEFAULT_VOICE
+                ).strip() or voice.AI_NODES_TTS_DEFAULT_VOICE
+                default_id = (
+                    saved_voice_name.removeprefix(voice.AI_NODES_TTS_VOICE_PREFIX)
+                    if voice.is_ai_nodes_voice(saved_voice_name)
+                    else default_voice
+                )
+                voice_id = st.text_input(
+                    tr("Voice ID"), value=default_id,
+                    key="ai_nodes_platform_voice_id",
+                ).strip() or default_voice
+                filtered_voices = [voice.AI_NODES_TTS_VOICE_PREFIX + voice_id]
+                if not ai_nodes_platform.configured():
+                    st.caption(tr("AI Nodes Platform credentials are configured by the server operator."))
             else:
                 # 获取Azure的声音列表
                 all_voices = voice.get_all_azure_voices(filter_locals=None)
@@ -8356,6 +8384,8 @@ def _render_audio_settings(panel, params):
                     )
                 if voice.is_voxcpm_voice(v):
                     return v.split(":", 1)[1] or DEFAULT_VOXCPM_VOICE
+                if voice.is_ai_nodes_voice(v):
+                    return v.removeprefix(voice.AI_NODES_TTS_VOICE_PREFIX)
                 return (
                     v.replace("Female", tr("Female"))
                     .replace("Male", tr("Male"))
@@ -8910,6 +8940,26 @@ def _render_subtitle_settings(panel, params):
             )
             _set_runtime_config("ui", "subtitle_enabled", params.subtitle_enabled)
             subtitle_settings_disabled = not params.subtitle_enabled
+            saved_provider = str(config.app.get("subtitle_provider", "edge")).strip().lower()
+            subtitle_provider_labels = {
+                "": tr("None"),
+                "edge": "Edge TTS",
+                "whisper": "Whisper",
+                "ai_nodes_platform": tr("AI Nodes Platform ASR"),
+            }
+            if saved_provider not in subtitle_provider_labels:
+                subtitle_provider_labels[saved_provider] = saved_provider
+            subtitle_provider = stable_selectbox(
+                tr("Subtitle Provider"),
+                options=list(subtitle_provider_labels),
+                default_value=saved_provider,
+                key="subtitle_provider_select",
+                format_func=subtitle_provider_labels.get,
+                disabled=subtitle_settings_disabled,
+            )
+            _set_runtime_config("app", "subtitle_provider", subtitle_provider)
+            if subtitle_provider == "ai_nodes_platform":
+                st.caption(tr("AI Nodes Platform ASR uses sentence timing."))
             font_names = get_all_fonts()
             saved_font_name = config.ui.get(
                 "font_name", DEFAULT_SUBTITLE_SETTINGS["font_name"]
@@ -8983,6 +9033,8 @@ def _render_subtitle_settings(panel, params):
             _set_runtime_config(
                 "ui", "subtitle_display_mode", params.subtitle_display_mode
             )
+            if subtitle_provider == "ai_nodes_platform":
+                params.subtitle_display_mode = "sentence"
 
             # Subtitle Animation (None vs Pop Spring)
             subtitle_animations = [
@@ -9320,6 +9372,11 @@ def _render_generation_controls(
         if not any(params.video_source in sources for sources in VIDEO_SOURCE_GROUPS.values()):
             _remove_active_generation_task(task_id)
             st.error(tr("Please Select a Valid Video Source"))
+            st.stop()
+
+        if params.video_source in AI_NODES_MEDIA_SOURCES and not ai_nodes_platform.configured():
+            _remove_active_generation_task(task_id)
+            st.error(tr("AI Nodes Platform credentials are configured by the server operator."))
             st.stop()
 
         if params.video_source == "pexels" and not config.app.get(

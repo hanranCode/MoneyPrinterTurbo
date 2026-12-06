@@ -787,6 +787,7 @@ class TestLiteLLMProvider(unittest.TestCase):
                 "claude_code",
                 "oneapi",
                 "litellm",
+                "ai_nodes_platform",
                 "groq",
                 "pollinations",
             ],

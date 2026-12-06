@@ -1,0 +1,115 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+import cli
+from app.models.schema import VideoParams
+from app.services import task
+from app.services.ai_nodes_tasks import AINodesTaskError
+from app.services.state import MemoryState
+
+
+class TestAINodesTaskEntrypoints(TestCase):
+    def test_image_material_uses_one_remote_source_and_existing_render(self):
+        params = VideoParams(video_subject="water", video_source="ai_nodes_image", video_aspect="16:9")
+        with TemporaryDirectory() as folder:
+            image = Path(folder, "ai-nodes-image.png")
+            with (
+                patch.object(task.utils, "task_dir", return_value=folder),
+                patch.object(task.ai_nodes_platform, "get_client", return_value="client"),
+                patch.object(task.ai_nodes_tasks, "generate_image", return_value=image) as generate,
+                patch.object(task.video, "render_image_zoom_video", return_value="clip.mp4") as render,
+            ):
+                result = task.get_video_materials("task", params, ["water wheel", "river"], 30)
+
+        self.assertEqual(result, ["clip.mp4"])
+        generate.assert_called_once_with(
+            "client", "water wheel. Frame the subject for a 16:9 composition.", str(image),
+            profile_id="minimax-h3-image-text", size="1024x1024",
+            receipt_path=str(Path(folder, ".ai-nodes-material.json")),
+        )
+        render.assert_called_once_with(
+            str(image), clip_duration=params.video_clip_duration, image_motion=params.image_motion,
+        )
+
+    def test_video_material_failure_retains_admitted_remote_id(self):
+        params = VideoParams(video_subject="water", video_source="ai_nodes_video")
+        error = AINodesTaskError("task_wait_timeout", task_id="remote-job", submission_key="submitted")
+        with (
+            TemporaryDirectory() as folder,
+            patch.object(task.utils, "task_dir", return_value=folder),
+            patch.object(task.ai_nodes_platform, "get_client", return_value="client"),
+            patch.object(task.ai_nodes_tasks, "generate_video", side_effect=error) as generate,
+            patch.object(task.sm, "state", MemoryState()),
+        ):
+            self.assertIsNone(task.get_video_materials("task", params, ["water wheel"], 30))
+            state = task.sm.state.get_task("task")
+
+        self.assertEqual(state["failed_stage"], "materials")
+        self.assertEqual(state["ai_nodes_task_id"], "remote-job")
+        self.assertEqual(state["ai_nodes_submission_key"], "submitted")
+        self.assertEqual(generate.call_count, 1)
+        self.assertEqual(generate.call_args.kwargs["seconds"], 4)
+        self.assertTrue(generate.call_args.kwargs["receipt_path"].endswith("/.ai-nodes-material.json"))
+
+    def test_cli_accepts_both_ai_nodes_material_sources(self):
+        for source in ("ai_nodes_image", "ai_nodes_video"):
+            with self.subTest(source=source):
+                params = cli.build_video_params(cli.parse_args([
+                    "--video-subject", "water", "--video-source", source,
+                ]))
+                self.assertEqual(params.video_source, source)
+
+    def test_unavailable_material_profile_fails_before_script_or_narration(self):
+        params = VideoParams(video_subject="water", video_source="ai_nodes_video")
+        with (
+            TemporaryDirectory() as folder,
+            patch.object(task.utils, "task_dir", return_value=folder),
+            patch.object(task.sm, "state", MemoryState()),
+            patch.object(task.ai_nodes_platform, "get_client", return_value="client"),
+            patch.object(task.ai_nodes_tasks, "select_profile", side_effect=AINodesTaskError("capability_not_ready")) as profile,
+            patch.object(task, "generate_script") as script,
+            patch.object(task, "generate_audio") as audio,
+        ):
+            result = task.start("task", params, stop_at="materials")
+
+        self.assertEqual(result["failed_stage"], "preflight")
+        self.assertIn("capability_not_ready", result["error"])
+        profile.assert_called_once_with("client", "media.video_generation.v2", "minimax-h3-text")
+        script.assert_not_called()
+        audio.assert_not_called()
+
+    def test_asr_accepts_audio_without_a_subtitle_maker(self):
+        params = VideoParams(video_subject="water", subtitle_display_mode="sentence")
+
+        def write_subtitle(**kwargs):
+            Path(kwargs["subtitle_file"]).write_text("1\n00:00:00,000 --> 00:00:02,000\nA line\n\n")
+
+        with TemporaryDirectory() as folder:
+            with (
+                patch.object(task.utils, "task_dir", return_value=folder),
+                patch.dict(task.config.app, {"subtitle_provider": "ai_nodes_platform"}),
+                patch.object(task.subtitle, "create_ai_nodes_subtitle", side_effect=write_subtitle) as asr,
+            ):
+                result = task.generate_subtitle("task", params, "A line", None, "source.wav")
+                self.assertEqual(result, str(Path(folder, "subtitle.srt")))
+                self.assertIn("A line", Path(result).read_text())
+
+        self.assertEqual(asr.call_args.kwargs["audio_file"], "source.wav")
+        self.assertEqual(asr.call_args.kwargs["receipt_path"], str(Path(folder, ".ai-nodes-asr.json")))
+
+    def test_word_level_asr_fails_preflight_before_script_or_audio(self):
+        params = VideoParams(video_subject="water", subtitle_display_mode="word_by_word")
+        with (
+            patch.dict(task.config.app, {"subtitle_provider": "ai_nodes_platform"}),
+            patch.object(task.sm, "state", MemoryState()),
+            patch.object(task, "generate_script") as script,
+            patch.object(task, "generate_audio") as audio,
+        ):
+            result = task.start("task", params, stop_at="subtitle")
+
+        self.assertEqual(result["failed_stage"], "preflight")
+        self.assertIn("sentence", result["error"])
+        script.assert_not_called()
+        audio.assert_not_called()

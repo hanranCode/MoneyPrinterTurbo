@@ -16,6 +16,7 @@ import time
 import unicodedata
 import wave
 from datetime import timedelta
+from pathlib import Path
 from typing import Union
 from urllib.parse import urlparse
 from xml.sax.saxutils import escape, unescape
@@ -48,6 +49,9 @@ MINIMAX_TTS_GLOBAL_URL = "https://api.minimax.io/v1/t2a_v2"
 MINIMAX_TTS_CN_URL = "https://api.minimaxi.com/v1/t2a_v2"
 MINIMAX_TTS_DEFAULT_MODEL = "speech-2.8-hd"
 MINIMAX_TTS_DEFAULT_VOICE = "English_expressive_narrator"
+AI_NODES_TTS_DEFAULT_PROFILE = "minimax-tts-v2"
+AI_NODES_TTS_DEFAULT_VOICE = "female-chengshu"
+AI_NODES_TTS_VOICE_PREFIX = "ai-nodes:"
 MINIMAX_TTS_MODELS = (
     "speech-2.8-hd", "speech-2.8-turbo", "speech-2.6-hd", "speech-2.6-turbo",
     "speech-02-hd", "speech-02-turbo", "speech-01-hd", "speech-01-turbo",
@@ -507,6 +511,10 @@ def is_voxcpm_voice(voice_name: str | None) -> bool:
     return (voice_name or "").startswith("voxcpm:")
 
 
+def is_ai_nodes_voice(voice_name: str | None) -> bool:
+    return (voice_name or "").startswith(AI_NODES_TTS_VOICE_PREFIX)
+
+
 def get_fish_audio_api_key() -> str:
     configured_key = str(config.fish_audio.get("api_key", "") if hasattr(config, "fish_audio") and isinstance(config.fish_audio, dict) else "").strip()
     return configured_key or os.getenv("FISH_API_KEY", "").strip()
@@ -554,6 +562,8 @@ def is_azure_v1_voice(voice_name: str | None) -> bool:
     if is_fish_audio_voice(name):
         return False
     if is_voxcpm_voice(name):
+        return False
+    if is_ai_nodes_voice(name):
         return False
     return True
 
@@ -1169,6 +1179,7 @@ def tts(
     voxcpm_reference_audio: bytes | None = None,
     voxcpm_prompt_audio: bytes | None = None,
     voxcpm_prompt_text: str = "",
+    ai_nodes_receipt_path: str | None = None,
 ) -> Union[SubMaker, None]:
     # Emoji are not narrated: Edge TTS reads their names aloud ("chart
     # increasing"), and each one gets its own word boundary.
@@ -1177,6 +1188,15 @@ def tts(
         logger.warning("the script has no text to narrate once emoji are removed")
         return None
     text = narration
+    if is_ai_nodes_voice(voice_name):
+        return ai_nodes_tts(
+            utils.remove_pause_tags(text),
+            voice_name.removeprefix(AI_NODES_TTS_VOICE_PREFIX).strip(),
+            voice_rate,
+            voice_file,
+            voice_volume,
+            receipt_path=ai_nodes_receipt_path,
+        )
     # 无停顿标签时，原样直通原始文本，避免无意义的正则处理或空白截断
     if not utils.has_pause_tags(text):
         return _single_tts(
@@ -2508,6 +2528,51 @@ def _write_validated_minimax_audio(audio_bytes: bytes, voice_file: str) -> float
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
+
+
+def ai_nodes_tts(
+    text: str, voice_id: str, voice_rate: float, voice_file: str,
+    voice_volume: float = 1.0, *, receipt_path: str | None = None,
+) -> Union[SubMaker, None]:
+    """Synthesize narration through the selected native TTS profile."""
+    from app.services.ai_nodes_platform import get_client
+    from app.services.ai_nodes_tasks import download_artifact, run_capability
+
+    text = text.strip()
+    if not text or not voice_id:
+        logger.error("AI Nodes Platform TTS requires narration and a voice ID")
+        return None
+    profile = os.environ.get("AI_NODES_TTS_PROFILE", "").strip() or str(
+        config.app.get("ai_nodes_tts_profile") or AI_NODES_TTS_DEFAULT_PROFILE
+    ).strip()
+    try:
+        speed, volume = float(voice_rate), float(voice_volume)
+        if not math.isfinite(speed) or not 0.5 <= speed <= 2.0:
+            raise ValueError("speech speed must be between 0.5 and 2.0")
+        if not math.isfinite(volume) or volume < 0:
+            raise ValueError("speech volume must be finite and nonnegative")
+        client = get_client()
+        parameters = {"voice": voice_id}
+        if speed != 1.0:
+            parameters["speed"] = speed
+        task = run_capability(
+            client, "speech.tts.v2", inputs={"text": {"text": text}},
+            parameters=parameters, profile_id=profile, receipt_path=receipt_path,
+        )
+        with tempfile.TemporaryDirectory(prefix="mpt-ai-nodes-tts-") as directory:
+            source = Path(directory) / "speech.mp3"
+            download_artifact(client, task, "primary", source, max_bytes=50_000_000)
+            if volume != 1.0:
+                _validate_remote_tts_audio(str(source))
+                adjusted = Path(directory) / "adjusted.mp3"
+                if not apply_audio_volume(str(source), str(adjusted), volume):
+                    return None
+                source = adjusted
+            duration = _write_validated_minimax_audio(source.read_bytes(), voice_file)
+        return populate_legacy_submaker_with_full_text(SubMaker(), text, duration)
+    except (OSError, RuntimeError, TypeError, ValueError) as error:
+        logger.error(f"AI Nodes Platform TTS failed: {error}")
+        return None
 
 
 def minimax_tts(text: str, voice_id: str, voice_rate: float, voice_file: str, voice_volume: float = 1.0) -> Union[SubMaker, None]:

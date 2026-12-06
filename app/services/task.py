@@ -18,6 +18,8 @@ from app.models.schema import VideoConcatMode, VideoParams
 from app.services import bgm as bgm_service
 from app.services import (
     aigei,
+    ai_nodes_platform,
+    ai_nodes_tasks,
     codex_image,
     codex_oauth,
     elevenlabs_music,
@@ -109,8 +111,33 @@ _SUPPORTED_VIDEO_SOURCES = frozenset({
     "pexels", "pixabay", "coverr", "aigei", "local", "wavespeed",
     "volcengine_seedance", "ofox", "metaso_minimax", "muapi", "useapi",
     "loomloom", "openai_image", "codex_image", "useapi_image", "infistar",
-    "jalapeno",
+    "jalapeno", "ai_nodes_image", "ai_nodes_video",
 })
+
+_AI_NODES_MATERIAL_PROFILES = {
+    "ai_nodes_image": ("media.image_generation.h3.v2", "minimax-h3-image-text"),
+    "ai_nodes_video": ("media.video_generation.v2", "minimax-h3-text"),
+}
+
+
+def _ai_nodes_failure_details(error):
+    return {
+        f"ai_nodes_{name}": value
+        for name in ("task_id", "preflight_key", "submission_key")
+        if (value := getattr(error, name, None))
+    }
+
+
+def _ai_nodes_material_receipt(task_id):
+    return path.join(utils.task_dir(task_id), ".ai-nodes-material.json")
+
+
+def _ai_nodes_asr_enabled(params):
+    return (
+        params.subtitle_enabled
+        and config.app.get("subtitle_provider", "edge").strip().lower() == "ai_nodes_platform"
+        and (getattr(params, "custom_audio_file", None) or not voice.is_no_voice(params.voice_name))
+    )
 
 
 def _get_video_music_prompt(params: VideoParams) -> str:
@@ -617,6 +644,10 @@ def generate_audio(
             "voice_rate": params.voice_rate,
             "voice_file": audio_file,
         }
+        if voice.is_ai_nodes_voice(tts_kwargs["voice_name"]):
+            tts_kwargs["ai_nodes_receipt_path"] = path.join(
+                utils.task_dir(task_id), ".ai-nodes-speech.json"
+            )
         if voxcpm_reference_audio is not None:
             tts_kwargs["voxcpm_reference_audio"] = voxcpm_reference_audio
         if voxcpm_prompt_audio is not None:
@@ -678,9 +709,9 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
         logger.info("subtitle provider is empty, skip subtitle generation")
         return ""
 
-    if sub_maker is None and subtitle_provider != "whisper":
+    if sub_maker is None and subtitle_provider not in {"whisper", "ai_nodes_platform"}:
         # 自定义音频不会经过 TTS，因此没有 Edge/Azure 等 TTS 返回的
-        # sub_maker 时间轴。只有 Whisper 可以直接从音频文件转写字幕；
+        # sub_maker 时间轴。ASR 提供方可直接从音频文件转写字幕；
         # 其他字幕提供方继续保持原有行为，避免生成错误的空时间轴。
         logger.warning(
             "subtitle maker is missing, skip subtitle generation for provider: "
@@ -723,6 +754,23 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
                 logger.info("\n\n## correcting subtitle")
                 subtitle.correct(subtitle_file=subtitle_path, video_script=video_script)
 
+        if subtitle_provider == "ai_nodes_platform":
+            if not _ai_nodes_asr_enabled(params):
+                return ""
+            if is_word_level:
+                raise ai_nodes_platform.AINodesPlatformError(
+                    "AI Nodes Platform ASR produces sentence subtitles. Select sentence display mode."
+                )
+            try:
+                subtitle.create_ai_nodes_subtitle(
+                    audio_file=audio_file,
+                    subtitle_file=subtitle_path,
+                    word_level=is_word_level,
+                    receipt_path=path.join(utils.task_dir(task_id), ".ai-nodes-asr.json"),
+                )
+            except (OSError, ValueError) as error:
+                raise ai_nodes_platform.AINodesPlatformError(str(error)) from error
+
         subtitle_lines = subtitle.file_to_subtitles(subtitle_path)
         if not subtitle_lines:
             logger.warning(f"subtitle file is invalid: {subtitle_path}")
@@ -741,7 +789,18 @@ def get_video_materials(
     jalapeno_video_endpoint: volcengine_seedance.SeedanceEndpoint | None = None,
     codex_image_context: codex_image.CodexImageContext | None = None,
 ):
-    if params.video_source == "local":
+    if params.video_source in _AI_NODES_MATERIAL_PROFILES:
+        try:
+            return [_generate_ai_nodes_material(task_id, params, video_terms)]
+        except (
+            ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError,
+            OSError, ValueError,
+        ) as error:
+            _mark_task_failed(
+                task_id, "materials", str(error), details=_ai_nodes_failure_details(error)
+            )
+            return None
+    elif params.video_source == "local":
         logger.info("\n\n## preprocess local materials")
         materials = video.preprocess_video(
             materials=params.video_materials,
@@ -965,6 +1024,34 @@ def get_video_materials(
             )
             return None
         return downloaded_videos
+
+
+def _generate_ai_nodes_material(task_id, params, video_terms):
+    """Generate one archived source per task, reusing its receipt on retries."""
+    source = params.video_source
+    _, profile_id = _AI_NODES_MATERIAL_PROFILES[source]
+    task_dir = utils.task_dir(task_id)
+    if isinstance(video_terms, str):
+        video_terms = utils.split_comma_separated_terms(video_terms)
+    term = video_terms[0] if video_terms else (params.video_subject or "").strip()
+    if not term:
+        raise ValueError("AI Nodes Platform material generation requires a visual prompt.")
+    aspect = getattr(params.video_aspect, "value", params.video_aspect) or "9:16"
+    prompt = f"{term[:3900]}. Frame the subject for a {aspect} composition."
+    client = ai_nodes_platform.get_client()
+    receipt_path = _ai_nodes_material_receipt(task_id)
+    if source == "ai_nodes_image":
+        image = ai_nodes_tasks.generate_image(
+            client, prompt, path.join(task_dir, "ai-nodes-image.png"),
+            profile_id=profile_id, size="1024x1024", receipt_path=receipt_path,
+        )
+        return video.render_image_zoom_video(
+            str(image), clip_duration=params.video_clip_duration, image_motion=params.image_motion,
+        )
+    return str(ai_nodes_tasks.generate_video(
+        client, prompt, path.join(task_dir, "ai-nodes-video.mp4"),
+        profile_id=profile_id, seconds=4, receipt_path=receipt_path,
+    ))
 
 
 def _record_loomloom_run_reference(
@@ -1613,6 +1700,31 @@ def _run_pipeline(
             task_id, "preflight", f"unsupported video source: {params.video_source!r}"
         )
 
+    ai_nodes_material = (
+        _AI_NODES_MATERIAL_PROFILES.get(params.video_source)
+        if stop_at in {"materials", "video"} else None
+    )
+    ai_nodes_asr = stop_at in {"subtitle", "materials", "video"} and _ai_nodes_asr_enabled(params)
+    ai_nodes_tts = (
+        stop_at not in {"script", "terms"}
+        and voice.is_ai_nodes_voice(params.voice_name)
+        and not getattr(params, "custom_audio_file", None)
+    )
+    if ai_nodes_asr and params.subtitle_display_mode == "word_by_word":
+        return _mark_task_failed(
+            task_id, "preflight",
+            "AI Nodes Platform ASR produces sentence subtitles. Select sentence display mode.",
+        )
+    if ai_nodes_material or ai_nodes_asr or ai_nodes_tts:
+        try:
+            client = ai_nodes_platform.get_client()
+            if ai_nodes_material and not path.isfile(_ai_nodes_material_receipt(task_id)):
+                ai_nodes_tasks.select_profile(client, *ai_nodes_material)
+        except (ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError) as error:
+            return _mark_task_failed(
+                task_id, "preflight", str(error), details=_ai_nodes_failure_details(error)
+            )
+
     if stop_at in {"materials", "video"} and params.video_source == "aigei" and not aigei.api_key():
         error = aigei.AigeiError("key_required")
         return _mark_task_failed(
@@ -1889,9 +2001,14 @@ def _run_pipeline(
 
     generation_progress.stage("subtitle")
     # 4. Generate subtitle
-    subtitle_path = generate_subtitle(
-        task_id, params, video_script, sub_maker, audio_file
-    )
+    try:
+        subtitle_path = generate_subtitle(
+            task_id, params, video_script, sub_maker, audio_file
+        )
+    except (ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError) as error:
+        return _mark_task_failed(
+            task_id, "subtitle", str(error), details=_ai_nodes_failure_details(error)
+        )
 
     if stop_at == "subtitle":
         if not subtitle_path:

@@ -15,7 +15,11 @@ from openai import AzureOpenAI, OpenAI
 from openai.types.chat import ChatCompletion
 
 from app.config import config
-from app.models.llm_provider import DEFAULT_LLM_PROVIDER_ID, get_llm_provider
+from app.models.llm_provider import (
+    AI_NODES_PLATFORM_PROVIDER_ID,
+    DEFAULT_LLM_PROVIDER_ID,
+    get_llm_provider,
+)
 from app.utils import utils
 from app.utils.request_logging import trace_sdk_call
 
@@ -394,6 +398,28 @@ def _generate_response(
                     f"{llm_provider}: {field.config_suffix} is not set, "
                     "please set it in the config.toml file."
                 )
+
+        if adapter == AI_NODES_PLATFORM_PROVIDER_ID:
+            from app.services.ai_nodes_platform import get_client
+
+            model_name = os.environ.get("AI_NODES_LLM_MODEL", "").strip() or model_name
+            response = get_client().json_request(
+                "POST",
+                "/v1/chat/completions",
+                payload={
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "stream": False,
+                },
+                timeout=request_timeout,
+            )
+            choices = response.get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise ValueError(f"[{llm_provider}] returned empty choices")
+            message = _get_response_field(choices[0], "message")
+            return _normalize_text_response(
+                _get_response_field(message, "content"), llm_provider
+            )
 
         if adapter == "qwen":
             import dashscope
@@ -924,6 +950,13 @@ def build_script_prompt(
     return prompt
 
 
+def _generation_attempts(app_config=None) -> int:
+    settings = config.app if app_config is None else app_config
+    provider = str(settings.get("llm_provider", DEFAULT_LLM_PROVIDER_ID)).lower()
+    # An inconclusive response can follow accepted, billable generation.
+    return 1 if provider == AI_NODES_PLATFORM_PROVIDER_ID else _max_retries
+
+
 def generate_script(
     video_subject: str,
     language: str = "",
@@ -988,7 +1021,8 @@ def generate_script(
         # Join the selected paragraphs into a single string
         return "\n\n".join(paragraphs)
 
-    for i in range(_max_retries):
+    attempts = _generation_attempts(app_config)
+    for i in range(attempts):
         try:
             if app_config is None:
                 response = _generate_response(prompt=prompt)
@@ -1014,7 +1048,7 @@ def generate_script(
         except Exception as e:
             logger.error(f"failed to generate script: {e}")
 
-        if i < _max_retries - 1:
+        if i < attempts - 1:
             logger.warning(f"failed to generate video script, trying again... {i + 1}")
     if not final_script:
         logger.error("failed to generate video script after retries")
@@ -1153,7 +1187,8 @@ def generate_terms(
 
     search_terms = []
     response = ""
-    for i in range(_max_retries):
+    attempts = _generation_attempts(app_config)
+    for i in range(attempts):
         search_terms = []
         try:
             if app_config is None:
@@ -1199,7 +1234,7 @@ def generate_terms(
             search_terms = [term.strip() for term in search_terms if term.strip()][:amount]
         if search_terms:
             break
-        if i < _max_retries - 1:
+        if i < attempts - 1:
             logger.warning(f"failed to generate video terms, trying again... {i + 1}")
 
     logger.success(f"completed: \n{search_terms}")
@@ -1498,7 +1533,8 @@ def generate_social_metadata(
     logger.info(f"generating social metadata: platform={platform}, language={language}")
 
     response = ""
-    for i in range(_max_retries):
+    attempts = _generation_attempts()
+    for i in range(attempts):
         try:
             response = _generate_response(prompt)
             if isinstance(response, str) and response.startswith("Error: "):
@@ -1510,7 +1546,7 @@ def generate_social_metadata(
         except Exception as e:
             logger.warning(f"failed to parse social metadata: {str(e)}")
 
-        if i < _max_retries - 1:
+        if i < attempts - 1:
             logger.warning(
                 f"failed to generate social metadata, trying again... {i + 1}"
             )

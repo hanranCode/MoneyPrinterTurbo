@@ -53,6 +53,8 @@ _CLI_VIDEO_SOURCES = (
     "openai_image",
     "codex_image",
     "useapi_image",
+    "ai_nodes_image",
+    "ai_nodes_video",
     "local",
 )
 
@@ -366,7 +368,10 @@ Batch manifests:
         "--video-source",
         default="pexels",
         choices=_CLI_VIDEO_SOURCES,
-        help="video material provider; online providers require matching API keys in config.toml",
+        help=(
+            "video material provider; ai_nodes_image/ai_nodes_video use the configured "
+            "AI Nodes Platform application quota for one generated source per task"
+        ),
     )
     material_group.add_argument(
         "--video-materials",
