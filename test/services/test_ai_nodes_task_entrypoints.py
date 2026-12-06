@@ -28,6 +28,7 @@ class TestAINodesTaskEntrypoints(TestCase):
             "client", "water wheel. Frame the subject for a 16:9 composition.", str(image),
             profile_id="minimax-h3-image-text", size="1024x1024",
             receipt_path=str(Path(folder, ".ai-nodes-material.json")),
+            deadline_seconds=1800,
         )
         render.assert_called_once_with(
             str(image), clip_duration=params.video_clip_duration, image_motion=params.image_motion,
@@ -51,6 +52,7 @@ class TestAINodesTaskEntrypoints(TestCase):
         self.assertEqual(state["ai_nodes_submission_key"], "submitted")
         self.assertEqual(generate.call_count, 1)
         self.assertEqual(generate.call_args.kwargs["seconds"], 4)
+        self.assertEqual(generate.call_args.kwargs["deadline_seconds"], 1800)
         self.assertTrue(generate.call_args.kwargs["receipt_path"].endswith("/.ai-nodes-material.json"))
 
     def test_cli_accepts_both_ai_nodes_material_sources(self):
@@ -98,6 +100,25 @@ class TestAINodesTaskEntrypoints(TestCase):
 
         self.assertEqual(asr.call_args.kwargs["audio_file"], "source.wav")
         self.assertEqual(asr.call_args.kwargs["receipt_path"], str(Path(folder, ".ai-nodes-asr.json")))
+
+    def test_unavailable_tts_profile_fails_before_spending_on_script(self):
+        params = VideoParams(video_subject="water", voice_name="ai-nodes:test-voice")
+        with (
+            TemporaryDirectory() as folder,
+            patch.object(task.utils, "task_dir", return_value=folder),
+            patch.object(task.sm, "state", MemoryState()),
+            patch.object(task.ai_nodes_platform, "get_client", return_value="client"),
+            patch.object(task.voice, "ai_nodes_tts_profile_id", return_value="test-tts"),
+            patch.object(
+                task.ai_nodes_tasks, "select_profile", side_effect=AINodesTaskError("capability_not_ready")
+            ) as profile,
+            patch.object(task, "generate_script") as script,
+        ):
+            result = task.start("task", params, stop_at="audio")
+
+        self.assertEqual(result["failed_stage"], "preflight")
+        profile.assert_called_once_with("client", "speech.tts.v2", "test-tts")
+        script.assert_not_called()
 
     def test_word_level_asr_fails_preflight_before_script_or_audio(self):
         params = VideoParams(video_subject="water", subtitle_display_mode="word_by_word")

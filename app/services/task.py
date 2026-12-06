@@ -118,6 +118,7 @@ _AI_NODES_MATERIAL_PROFILES = {
     "ai_nodes_image": ("media.image_generation.h3.v2", "minimax-h3-image-text"),
     "ai_nodes_video": ("media.video_generation.v2", "minimax-h3-text"),
 }
+_AI_NODES_MATERIAL_WAIT_SECONDS = 30 * 60
 
 
 def _ai_nodes_failure_details(error):
@@ -1044,6 +1045,7 @@ def _generate_ai_nodes_material(task_id, params, video_terms):
         image = ai_nodes_tasks.generate_image(
             client, prompt, path.join(task_dir, "ai-nodes-image.png"),
             profile_id=profile_id, size="1024x1024", receipt_path=receipt_path,
+            deadline_seconds=_AI_NODES_MATERIAL_WAIT_SECONDS,
         )
         return video.render_image_zoom_video(
             str(image), clip_duration=params.video_clip_duration, image_motion=params.image_motion,
@@ -1051,6 +1053,7 @@ def _generate_ai_nodes_material(task_id, params, video_terms):
     return str(ai_nodes_tasks.generate_video(
         client, prompt, path.join(task_dir, "ai-nodes-video.mp4"),
         profile_id=profile_id, seconds=4, receipt_path=receipt_path,
+        deadline_seconds=_AI_NODES_MATERIAL_WAIT_SECONDS,
     ))
 
 
@@ -1720,6 +1723,10 @@ def _run_pipeline(
             client = ai_nodes_platform.get_client()
             if ai_nodes_material and not path.isfile(_ai_nodes_material_receipt(task_id)):
                 ai_nodes_tasks.select_profile(client, *ai_nodes_material)
+            if ai_nodes_tts and not path.isfile(path.join(utils.task_dir(task_id), ".ai-nodes-speech.json")):
+                ai_nodes_tasks.select_profile(client, "speech.tts.v2", voice.ai_nodes_tts_profile_id())
+            if ai_nodes_asr and not path.isfile(path.join(utils.task_dir(task_id), ".ai-nodes-asr.json")):
+                ai_nodes_tasks.select_profile(client, "speech.asr.v2", subtitle.ai_nodes_asr_profile_id())
         except (ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError) as error:
             return _mark_task_failed(
                 task_id, "preflight", str(error), details=_ai_nodes_failure_details(error)

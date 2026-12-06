@@ -2530,6 +2530,12 @@ def _write_validated_minimax_audio(audio_bytes: bytes, voice_file: str) -> float
             os.remove(temp_path)
 
 
+def ai_nodes_tts_profile_id():
+    return os.environ.get("AI_NODES_TTS_PROFILE", "").strip() or str(
+        config.app.get("ai_nodes_tts_profile") or AI_NODES_TTS_DEFAULT_PROFILE
+    ).strip()
+
+
 def ai_nodes_tts(
     text: str, voice_id: str, voice_rate: float, voice_file: str,
     voice_volume: float = 1.0, *, receipt_path: str | None = None,
@@ -2542,9 +2548,7 @@ def ai_nodes_tts(
     if not text or not voice_id:
         logger.error("AI Nodes Platform TTS requires narration and a voice ID")
         return None
-    profile = os.environ.get("AI_NODES_TTS_PROFILE", "").strip() or str(
-        config.app.get("ai_nodes_tts_profile") or AI_NODES_TTS_DEFAULT_PROFILE
-    ).strip()
+    profile = ai_nodes_tts_profile_id()
     try:
         speed, volume = float(voice_rate), float(voice_volume)
         if not math.isfinite(speed) or not 0.5 <= speed <= 2.0:

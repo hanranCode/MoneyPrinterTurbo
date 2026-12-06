@@ -273,14 +273,18 @@ def _ai_nodes_asr_input(client, audio_file, profile_id, receipt_path):
     return recover()
 
 
+def ai_nodes_asr_profile_id():
+    return os.environ.get("AI_NODES_ASR_PROFILE", "").strip() or str(
+        config.app.get("ai_nodes_asr_profile") or "local-asr-v2"
+    ).strip()
+
+
 def create_ai_nodes_subtitle(audio_file, subtitle_file, *, word_level=False, receipt_path=None):
     """Download platform-generated SRT without estimating the speech timing."""
     from app.services.ai_nodes_platform import get_client
     from app.services.ai_nodes_tasks import download_artifact, run_capability
 
-    profile_id = os.environ.get("AI_NODES_ASR_PROFILE", "").strip() or str(
-        config.app.get("ai_nodes_asr_profile") or "local-asr-v2"
-    ).strip()
+    profile_id = ai_nodes_asr_profile_id()
     if word_level:
         logger.warning("AI Nodes Platform ASR uses the profile's timed subtitle segments")
     client = get_client()
