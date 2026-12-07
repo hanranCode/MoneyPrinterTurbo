@@ -205,6 +205,9 @@ def test_director_uses_stable_identity_across_camera_cuts_and_resume(tmp_path, m
         ("cut", None, False, "A commuter waits in a separate room."),
         ("match_cut", 5, False, "A closer shot shows the waiting commuter."),
         ("match_cut", 4, True, "Return to the cyclist from the opening scene."),
+        ("cutaway", 4, True, "Reverse to the listener across the same street, following the eye line."),
+        ("match_cut", 8, False, "Move in on the listener at that same spot."),
+        ("match_cut", 4, True, "Reverse back to the cyclist facing the listener."),
     ]
     plan_response = Mock(return_value=json.dumps({
         "style": "Handheld color documentary.",
@@ -221,11 +224,12 @@ def test_director_uses_stable_identity_across_camera_cuts_and_resume(tmp_path, m
         filename = tmp_path / f"{color}.mp4"
         _make_h3_source(ffmpeg, filename, color, white_tail=color == "red")
         sources[color] = filename
-    source_colors = ["red", "blue", "orange", "orange", "white", "blue", "red"]
+    source_colors = ["red", "blue", "orange", "orange", "white", "blue", "red", "white", "blue", "red"]
 
     image_colors = iter([
         (0, 255, 0), (255, 0, 255), (127, 127, 127),
         (255, 255, 0), (0, 255, 255), (127, 0, 255),
+        (32, 96, 200), (72, 28, 77), (105, 33, 17),
     ])
 
     def generate_image(_client, _prompt, destination, **_kwargs):
@@ -269,18 +273,21 @@ def test_director_uses_stable_identity_across_camera_cuts_and_resume(tmp_path, m
 
     params = VideoParams(video_subject="Cyclist and commuter", video_source="ai_nodes_video",
                          video_aspect="9:16", video_clip_duration=4)
-    args = (client, "task", str(tmp_path), params, "骑车人经过砖街。乘客在室内等车。", None, 26.6, [])
+    args = (client, "task", str(tmp_path), params, "骑车人经过砖街。乘客在室内等车。街上的听者转头。", None, 38.0, [])
     with pytest.raises(ai_nodes_longform.ai_nodes_tasks.AINodesTaskError, match="paid-shot-3"):
         ai_nodes_longform.generate_materials(*args)
     plan_file = ai_nodes_longform.plan_path(tmp_path)
     saved_plan = plan_file.read_bytes()
 
-    assert len(ai_nodes_longform.generate_materials(*args)) == 7
+    finished = ai_nodes_longform.generate_materials(*args)
+    assert len(finished) == 10
+    assert ai_nodes_longform.generate_materials(*args) == finished
 
     assert plan_file.read_bytes() == saved_plan
     plan_response.assert_called_once()
     video_calls = [invocation.kwargs for invocation in video_mock.call_args_list]
-    assert len(video_calls) == 8
+    assert len(video_calls) == 11
+    assert len({call["receipt_path"] for call in video_calls}) == 10
     assert video_calls[2]["receipt_path"] == video_calls[3]["receipt_path"]
     assert video_calls[2]["first_frame"] == video_calls[3]["first_frame"]
     assert video_calls[2]["seed"] == video_calls[3]["seed"]
@@ -290,6 +297,7 @@ def test_director_uses_stable_identity_across_camera_cuts_and_resume(tmp_path, m
     assert [call.get("profile_id", "minimax-h3-image-text") for call in anchors] == [
         "minimax-h3-image-text", "minimax-h3-image-edit", "minimax-h3-image-edit",
         "minimax-h3-image-text", "minimax-h3-image-edit", "minimax-h3-image-edit",
+        "minimax-h3-image-edit", "minimax-h3-image-edit", "minimax-h3-image-edit",
     ]
     assert not anchors[0].get("reference_images")
     assert not anchors[3].get("reference_images")
@@ -305,6 +313,24 @@ def test_director_uses_stable_identity_across_camera_cuts_and_resume(tmp_path, m
     action_tail = pixel_by_asset[anchors[1]["reference_images"][1]]
     assert continued_tail[0] > 200 and max(continued_tail[1:]) < 30
     assert action_tail[2] > 200 and max(action_tail[:2]) < 30
+
+    frames_by_shot = {call["receipt_path"].name: call["first_frame"] for call in video_calls}
+    street_set = frames_by_shot["shot-004.video.json"]
+    listener = frames_by_shot["shot-008.video.json"]
+    assert street_set != actor_a
+    assert anchors[6]["reference_images"] == [street_set]
+    assert anchors[7]["reference_images"] == [listener]
+    assert anchors[8]["reference_images"] == [actor_a]
+    assert pixel_by_asset[listener] == (32, 96, 200)
+    cutaway_prompt = image_mock.call_args_list[6].args[1]
+    assert "<Picture 1>" in cutaway_prompt and "<Picture 2>" not in cutaway_prompt
+    assert all(word in cutaway_prompt for word in (
+        "set geometry", "lighting", "props", "screen axis", "Do not copy the reference subject or pose", "listener",
+    ))
+    cutaway_plan = json.loads(saved_plan)["shots"][7]
+    assert cutaway_plan["transition"] == "cutaway"
+    assert cutaway_plan["reference_shot"] == 4
+    assert cutaway_plan["match_action"] is False
 
 
 def test_legacy_landscape_plan_resumes_with_its_existing_frame_conditioning(tmp_path, monkeypatch):

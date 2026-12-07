@@ -274,7 +274,7 @@
     "AI Nodes Platform ASR": "AI Nodes Platform 字幕转写",
     "AI Nodes Platform ASR uses sentence timing.": "AI Nodes Platform 按语句生成字幕时间码。",
     "AI Nodes Platform creates one asset for this task.": "本次任务通过 AI Nodes Platform 生成一个素材。",
-    "AI Nodes H3 Timeline Help": "H3 按旁白顺序分镜，单次请求最多 5 秒。连续动作使用上一段可见尾帧，换机位时参考同一主体，独立场景重新构图。每段视频或生成的关键帧各占用一次平台调用。",
+    "AI Nodes H3 Timeline Help": "H3 按旁白顺序分镜，单次请求最多 5 秒。连续动作使用上一段可见尾帧，换机位时参考主体，同场反打参考布景，独立场景重新构图。每段视频或生成的关键帧各占用一次平台调用。",
     "AI Nodes Platform credentials are configured by the server operator.": "AI Nodes Platform 的应用凭据由服务管理员配置。",
     "Voice ID": "音色 ID",
     "Subtitle Provider": "字幕提供方",

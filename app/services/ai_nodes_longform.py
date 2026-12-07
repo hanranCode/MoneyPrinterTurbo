@@ -25,6 +25,7 @@ EDIT_PROFILE = ("media.image_generation.h3.v2", "minimax-h3-image-edit")
 _FPS = video.fps
 _MAX_SECONDS = 5
 _WAIT_PER_SHOT = 30 * 60
+_TRANSITIONS = ("cut", "continue", "match_cut", "cutaway")
 _TEXT_TOKEN = re.compile(r"[\u3400-\u9fff]|[A-Za-z0-9]+|[^\s]")
 
 
@@ -97,8 +98,10 @@ def _shot_prompts(timeline, subject, terms, aspect):
         "frame. Keep the lens, direction of travel, screen position and light. Use 'match_cut' for a "
         "deliberate new angle, shot size, insert, or location with the same recognizable subject. "
         "Set reference_shot to the one-based earlier shot that best establishes that subject. Set "
-        "match_action=true only when the new framing carries the exact motion over the cut. Use 'cut' "
-        "for an independent scene when visual identity need not carry over. A cut and a continuation "
+        "match_action=true only when the new framing carries the exact motion over the cut. "
+        "Use 'cutaway' for a reaction, reverse angle or new subject within the same location. Set "
+        "reference_shot to an earlier shot of that set, and describe the new focal subject clearly. "
+        "Use 'cut' for an independent scene when visual identity need not carry over. A cut and a continuation "
         "have reference_shot=null. Use a motivated progression of establishing views, action, and details. "
         "Maintain screen direction and eye lines unless there is a clear reason to break them. "
         "Describe one concrete, achievable action per interval rather than generic stock imagery. "
@@ -121,7 +124,7 @@ def _shot_prompts(timeline, subject, terms, aspect):
         plan = llm._extract_embedded_json(response, "{")
         entries, style = plan["shots"], plan["style"]
         if not isinstance(style, str) or not style.strip() or not isinstance(entries, list) or len(entries) != len(timeline) or any(
-            not isinstance(entry, dict) or entry.get("transition") not in ("cut", "continue", "match_cut")
+            not isinstance(entry, dict) or entry.get("transition") not in _TRANSITIONS
             or not all(isinstance(entry.get(key), str) and entry[key].strip() for key in ("prompt", "anchor"))
             for entry in entries
         ):
@@ -134,8 +137,10 @@ def _shot_prompts(timeline, subject, terms, aspect):
         entries = []
         for index, shot in enumerate(timeline, start=1):
             excerpt = shot["narration"] or subject
-            if index == 1 or re.search(r"次日|第二天|转到|另一处|另一侧|new location|the next day", excerpt, re.I):
+            if index == 1 or re.search(r"次日|第二天|转到|另一处|new location|the next day", excerpt, re.I):
                 transition, camera = "cut", "Establish the setting"
+            elif re.search(r"反打|反应镜头|插入镜头|reverse angle|reaction shot|cutaway", excerpt, re.I):
+                transition, camera = "cutaway", "Keep the established set and reveal the new focal subject"
             elif re.search(r"特写|近景|换机位|close-up|new angle", excerpt, re.I):
                 transition, camera = "match_cut", "Reframe the same subject for this detail"
             else:
@@ -160,9 +165,13 @@ def _shot_prompts(timeline, subject, terms, aspect):
         else:
             requested = entry.get("reference_shot")
             previous = requested if type(requested) is int and 1 <= requested < index else index - 1
-            root = reference_shot = roots[previous - 1]
-            match_action = entry.get("match_action") is True and root == roots[-1]
-            framing = "Start in the new composition. Preserve the recognizable subject and visual identity."
+            if transition == "cutaway":
+                root, reference_shot = index, previous
+                framing = "Reveal the new focal subject. Carry forward the scene geography, lighting and eye lines."
+            else:
+                root = reference_shot = roots[previous - 1]
+                match_action = entry.get("match_action") is True and root == roots[-1]
+                framing = "Start in the new composition. Preserve the recognizable subject and visual identity."
         roots.append(root)
         shot.update(
             transition=transition, reference_shot=reference_shot, match_action=match_action,
@@ -262,13 +271,19 @@ def _conditioned_frame(client, folder, prefix, shot, transition, previous, previ
         options, prompt = {}, shot["anchor"]
         if "transition" in shot:
             options["seed"] = seed
-        if transition == "match_cut":
+        if transition in ("match_cut", "cutaway"):
             references = [_canonical_asset(client, folder, shot["reference_shot"])]
-            guidance = "Use <Picture 1> for identity, colors, wardrobe and distinctive details. Recompose for the new camera angle."
-            if shot["match_action"]:
-                tail = _extract_frame(previous, previous_frames - 1, prefix.with_suffix(".motion.png"))
-                references.append(_frame_asset(client, tail, prefix.with_suffix(".motion.json")))
-                guidance += " Use <Picture 2> for the current pose, motion direction and lighting."
+            if transition == "cutaway":
+                guidance = (
+                    "Use <Picture 1> only for the set geometry, lighting, props and screen axis. "
+                    "Compose for the new focal subject below. Do not copy the reference subject or pose."
+                )
+            else:
+                guidance = "Use <Picture 1> for identity, colors, wardrobe and distinctive details. Recompose for the new camera angle."
+                if shot["match_action"]:
+                    tail = _extract_frame(previous, previous_frames - 1, prefix.with_suffix(".motion.png"))
+                    references.append(_frame_asset(client, tail, prefix.with_suffix(".motion.json")))
+                    guidance += " Use <Picture 2> for the current pose, motion direction and lighting."
             prompt = f"{guidance} {prompt}"
             options.update(profile_id=EDIT_PROFILE[1], reference_images=references)
         ai_nodes_tasks.generate_image(
