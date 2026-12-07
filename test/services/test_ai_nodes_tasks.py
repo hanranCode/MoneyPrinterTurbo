@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from app.services import ai_nodes_tasks
+from app.services.ai_nodes_platform import AINodesPlatformError
 
 
 class StubClient:
@@ -118,6 +119,78 @@ class NativeTaskTest(unittest.TestCase):
                 ai_nodes_tasks.run_capability(
                     StubClient(), capability, inputs={"text": "Different request"}, receipt_path=receipt,
                 )
+
+    def test_admission_retry_keeps_submission_key_even_when_retry_response_is_lost(self):
+        capability = "media.video_generation.v2"
+        rejected = AINodesPlatformError(
+            "Rate limit reached before admission", status=429,
+            phase="admission", retry_action="retry_admission",
+        )
+        fresh_preflight = {
+            "preflight": {"id": "preflight-2", "status": "completed", "preflight_fingerprint": "fp-2"},
+        }
+        with TemporaryDirectory() as directory:
+            receipt = Path(directory) / "shot.json"
+            parameters = {"prompt": "Rain crosses a bridge", "seconds": 4}
+            first = StubClient(catalog(capability), preflight(), rejected)
+            with self.assertRaises(AINodesPlatformError):
+                ai_nodes_tasks.run_capability(
+                    first, capability, parameters=parameters, receipt_path=receipt,
+                )
+            original = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertEqual(original["state"], "admission_rejected")
+            key = original["submission_key"]
+            self.assertEqual(first.requests[-1][2]["headers"]["Idempotency-Key"], key)
+
+            retry = StubClient(catalog(capability), fresh_preflight, TimeoutError(), TimeoutError())
+            with self.assertRaisesRegex(ai_nodes_tasks.AINodesTaskError, "task_result_unknown") as error:
+                ai_nodes_tasks.run_capability(
+                    retry, capability, parameters=parameters, receipt_path=receipt,
+                )
+            self.assertEqual(error.exception.submission_key, key)
+            saved = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertEqual(saved["state"], "submission")
+            self.assertNotEqual(saved["preflight_key"], original["preflight_key"])
+            self.assertEqual(saved["submission_key"], key)
+            self.assertEqual([(method, path) for method, path, _ in retry.requests], [
+                ("GET", "/api/v2/capabilities"), ("POST", "/api/v2/preflights"),
+                ("POST", "/api/v2/tasks"), ("GET", f"/api/v2/submissions/{key}"),
+            ])
+            self.assertEqual(
+                retry.requests[2][2],
+                {
+                    "headers": {"Idempotency-Key": key},
+                    "payload": {
+                        **first.requests[-1][2]["payload"],
+                        "preflight_id": "preflight-2", "preflight_fingerprint": "fp-2",
+                    },
+                },
+            )
+
+            observation = StubClient(task())
+            self.assertEqual(ai_nodes_tasks.run_capability(
+                observation, capability, parameters=parameters, receipt_path=receipt,
+            )["id"], "task-1")
+            self.assertEqual(observation.requests, [("GET", f"/api/v2/submissions/{key}", {})])
+
+    def test_generic_rate_limit_advice_cannot_authorize_a_second_post(self):
+        capability = "media.video_generation.v2"
+        rejected = AINodesPlatformError(
+            "Rate limit from a gateway", status=429, phase="request", retry_action="retry_admission",
+        )
+        with TemporaryDirectory() as directory:
+            receipt = Path(directory) / "shot.json"
+            first = StubClient(catalog(capability), preflight(), rejected)
+            with self.assertRaises(AINodesPlatformError):
+                ai_nodes_tasks.run_capability(first, capability, receipt_path=receipt)
+            saved = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertEqual(saved["state"], "submission")
+
+            observation = StubClient(task())
+            ai_nodes_tasks.run_capability(observation, capability, receipt_path=receipt)
+            self.assertEqual(observation.requests, [
+                ("GET", f"/api/v2/submissions/{saved['submission_key']}", {}),
+            ])
 
     def test_ambiguous_profiles_require_explicit_selection(self):
         capability = "media.video_generation.v2"

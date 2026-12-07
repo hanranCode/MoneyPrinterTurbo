@@ -18,6 +18,7 @@ from app.models.schema import VideoConcatMode, VideoParams
 from app.services import bgm as bgm_service
 from app.services import (
     aigei,
+    ai_nodes_longform,
     ai_nodes_platform,
     ai_nodes_tasks,
     codex_image,
@@ -115,8 +116,8 @@ _SUPPORTED_VIDEO_SOURCES = frozenset({
 })
 
 _AI_NODES_MATERIAL_PROFILES = {
-    "ai_nodes_image": ("media.image_generation.h3.v2", "minimax-h3-image-text"),
-    "ai_nodes_video": ("media.video_generation.v2", "minimax-h3-text"),
+    "ai_nodes_image": ai_nodes_longform.IMAGE_PROFILE,
+    "ai_nodes_video": ai_nodes_longform.VIDEO_PROFILE,
 }
 _AI_NODES_MATERIAL_WAIT_SECONDS = 30 * 60
 
@@ -789,9 +790,18 @@ def get_video_materials(
     loomloom_video_request: loomloom.LoomLoomConfirmedVideoRequest | None = None,
     jalapeno_video_endpoint: volcengine_seedance.SeedanceEndpoint | None = None,
     codex_image_context: codex_image.CodexImageContext | None = None,
+    *,
+    video_script="",
+    subtitle_path=None,
 ):
     if params.video_source in _AI_NODES_MATERIAL_PROFILES:
         try:
+            if params.video_source == "ai_nodes_video":
+                return ai_nodes_longform.generate_materials(
+                    ai_nodes_platform.get_client(), task_id, utils.task_dir(task_id), params,
+                    video_script, subtitle_path, audio_duration, video_terms,
+                    progress_callback=_stage_progress_reporter(task_id, 40, 50),
+                )
             return [_generate_ai_nodes_material(task_id, params, video_terms)]
         except (
             ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError,
@@ -1028,9 +1038,8 @@ def get_video_materials(
 
 
 def _generate_ai_nodes_material(task_id, params, video_terms):
-    """Generate one archived source per task, reusing its receipt on retries."""
-    source = params.video_source
-    _, profile_id = _AI_NODES_MATERIAL_PROFILES[source]
+    """Generate one animated still, reusing its archived image on retries."""
+    _, profile_id = _AI_NODES_MATERIAL_PROFILES["ai_nodes_image"]
     task_dir = utils.task_dir(task_id)
     if isinstance(video_terms, str):
         video_terms = utils.split_comma_separated_terms(video_terms)
@@ -1041,20 +1050,14 @@ def _generate_ai_nodes_material(task_id, params, video_terms):
     prompt = f"{term[:3900]}. Frame the subject for a {aspect} composition."
     client = ai_nodes_platform.get_client()
     receipt_path = _ai_nodes_material_receipt(task_id)
-    if source == "ai_nodes_image":
-        image = ai_nodes_tasks.generate_image(
-            client, prompt, path.join(task_dir, "ai-nodes-image.png"),
-            profile_id=profile_id, size="1024x1024", receipt_path=receipt_path,
-            deadline_seconds=_AI_NODES_MATERIAL_WAIT_SECONDS,
-        )
-        return video.render_image_zoom_video(
-            str(image), clip_duration=params.video_clip_duration, image_motion=params.image_motion,
-        )
-    return str(ai_nodes_tasks.generate_video(
-        client, prompt, path.join(task_dir, "ai-nodes-video.mp4"),
-        profile_id=profile_id, seconds=4, receipt_path=receipt_path,
+    image = ai_nodes_tasks.generate_image(
+        client, prompt, path.join(task_dir, "ai-nodes-image.png"),
+        profile_id=profile_id, size="1024x1024", receipt_path=receipt_path,
         deadline_seconds=_AI_NODES_MATERIAL_WAIT_SECONDS,
-    ))
+    )
+    return video.render_image_zoom_video(
+        str(image), clip_duration=params.video_clip_duration, image_motion=params.image_motion,
+    )
 
 
 def _record_loomloom_run_reference(
@@ -1184,22 +1187,25 @@ def generate_final_videos(
         # 每条视频占 50% 进度中的一份，合成与最终编码各占一半。片段处理是
         # 合成里最耗时的部分，逐段推进这一半的进度。
         combine_share = 50 / params.video_count / 2
-        _render_backend.combine_videos(
-            combined_video_path=combined_video_path,
-            video_paths=downloaded_videos,
-            audio_file=audio_file,
-            video_aspect=params.video_aspect,
-            video_fit_mode=params.video_fit_mode,
-            video_concat_mode=video_concat_mode,
-            video_transition_mode=video_transition_mode,
-            max_clip_duration=params.video_clip_duration,
-            threads=params.n_threads,
-            clip_speed=params.video_clip_speed,
-            progress_callback=_stage_progress_reporter(
-                task_id, _progress, _progress + combine_share
-            ),
-            **batch_options,
-        )
+        if params.video_source == "ai_nodes_video":
+            ai_nodes_longform.combine_materials(utils.task_dir(task_id), index, combined_video_path, params.n_threads)
+        else:
+            _render_backend.combine_videos(
+                combined_video_path=combined_video_path,
+                video_paths=downloaded_videos,
+                audio_file=audio_file,
+                video_aspect=params.video_aspect,
+                video_fit_mode=params.video_fit_mode,
+                video_concat_mode=video_concat_mode,
+                video_transition_mode=video_transition_mode,
+                max_clip_duration=params.video_clip_duration,
+                threads=params.n_threads,
+                clip_speed=params.video_clip_speed,
+                progress_callback=_stage_progress_reporter(
+                    task_id, _progress, _progress + combine_share
+                ),
+                **batch_options,
+            )
         if allocate_batch_materials:
             selected_sources = list(dict.fromkeys(used_video_paths))
             reused_sources = [file for file in selected_sources if source_usage.get(file, 0)]
@@ -1721,7 +1727,11 @@ def _run_pipeline(
     if ai_nodes_material or ai_nodes_asr or ai_nodes_tts:
         try:
             client = ai_nodes_platform.get_client()
-            if ai_nodes_material and not path.isfile(_ai_nodes_material_receipt(task_id)):
+            if ai_nodes_material and params.video_source == "ai_nodes_video":
+                if not ai_nodes_longform.plan_path(utils.task_dir(task_id)).is_file():
+                    ai_nodes_tasks.select_profile(client, *ai_nodes_material)
+                    ai_nodes_tasks.select_profile(client, *ai_nodes_longform.IMAGE_PROFILE)
+            elif ai_nodes_material and not path.isfile(_ai_nodes_material_receipt(task_id)):
                 ai_nodes_tasks.select_profile(client, *ai_nodes_material)
             if ai_nodes_tts and not path.isfile(path.join(utils.task_dir(task_id), ".ai-nodes-speech.json")):
                 ai_nodes_tasks.select_profile(client, "speech.tts.v2", voice.ai_nodes_tts_profile_id())
@@ -1932,7 +1942,9 @@ def _run_pipeline(
     generation_progress.stage("terms")
     # 2. Generate terms
     video_terms = ""
-    if stop_at in {"terms", "materials", "video"} and params.video_source != "local":
+    if params.video_source == "ai_nodes_video" and stop_at in {"materials", "video"}:
+        video_terms = params.video_terms or []
+    elif stop_at in {"terms", "materials", "video"} and params.video_source != "local":
         video_terms = generate_terms(task_id, params, video_script)
         if not video_terms:
             return _mark_task_failed(
@@ -2036,6 +2048,10 @@ def _run_pipeline(
 
     generation_progress.stage("materials")
     # 5. Get video materials
+    h3_options = {}
+    if params.video_source == "ai_nodes_video":
+        audio_duration = voice.get_audio_duration(audio_file) or audio_duration
+        h3_options = {"video_script": video_script, "subtitle_path": subtitle_path}
     downloaded_videos = get_video_materials(
         task_id,
         params,
@@ -2046,6 +2062,7 @@ def _run_pipeline(
            if codex_image_context is not None else {}),
         **({"jalapeno_video_endpoint": jalapeno_video_endpoint}
            if jalapeno_video_endpoint is not None else {}),
+        **h3_options,
     )
     if not downloaded_videos:
         return _mark_task_failed(

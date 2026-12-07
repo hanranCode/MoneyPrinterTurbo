@@ -174,8 +174,8 @@ def run_capability(
 ):
     """Preflight, submit once, and wait for the platform's verified archive.
 
-    An existing receipt is read-only recovery. It cannot start a fresh inference,
-    including when the previous process stopped before task submission.
+    An accepted or uncertain submission can only be observed. An explicit
+    admission rejection can be retried with the original submission key.
     """
     if (isinstance(deadline_seconds, bool) or not isinstance(deadline_seconds, (int, float))
             or not math.isfinite(deadline_seconds) or deadline_seconds <= 0):
@@ -208,6 +208,12 @@ def run_capability(
         else:
             return _submit_capability(client, capability_key, profile, inputs, parameters,
                                       receipt, receipt_path, deadline)
+    if receipt["state"] == "admission_rejected":
+        profile = select_profile(client, capability_key, profile_id)
+        receipt.update(preflight_key=uuid.uuid4().hex, state="preflight")
+        write_receipt(receipt_path, receipt)
+        return _submit_capability(client, capability_key, profile, inputs, parameters,
+                                  receipt, receipt_path, deadline)
     if receipt["state"] != "submission":
         raise AINodesTaskError("original_preflight_requires_review", preflight_key=receipt["preflight_key"])
     task = _observe_submission(client, receipt["submission_key"])
@@ -238,8 +244,14 @@ def _submit_capability(client, capability_key, profile, inputs, parameters, rece
     body = {**body, "preflight_id": preflight["id"], "preflight_fingerprint": fingerprint}
     receipt["state"] = "submission"
     write_receipt(path, receipt)
-    task = _post_once(client, "/api/v2/tasks", "task", submission_key, body,
-                      lambda: _observe_submission(client, submission_key))
+    try:
+        task = _post_once(client, "/api/v2/tasks", "task", submission_key, body,
+                          lambda: _observe_submission(client, submission_key))
+    except AINodesPlatformError as error:
+        if error.status == 429 and error.phase == "admission" and error.retry_action == "retry_admission":
+            receipt["state"] = "admission_rejected"
+            write_receipt(path, receipt)
+        raise
     return _wait(client, task, "task", deadline, submission_key=submission_key)
 
 
@@ -277,11 +289,16 @@ def generate_image(
 
 def generate_video(
     client, prompt, destination, *, profile_id="minimax-h3-text", seconds=4,
-    first_frame=None, deadline_seconds=900, receipt_path=None,
+    first_frame=None, aspect_ratio=None, seed=None, deadline_seconds=900, receipt_path=None,
 ):
     """Generate an archived MP4, optionally from an existing first-frame asset ID."""
     inputs = {"first_frame": {"asset_id": first_frame}} if first_frame is not None else {}
+    parameters = {"prompt": prompt, "seconds": seconds}
+    if aspect_ratio is not None:
+        parameters["aspect_ratio"] = aspect_ratio
+    if seed is not None:
+        parameters["seed"] = seed
     task = run_capability(client, "media.video_generation.v2", profile_id=profile_id,
-                          inputs=inputs, parameters={"prompt": prompt, "seconds": seconds},
+                          inputs=inputs, parameters=parameters,
                           deadline_seconds=deadline_seconds, receipt_path=receipt_path)
     return download_artifact(client, task, "primary", destination, max_bytes=200_000_000)

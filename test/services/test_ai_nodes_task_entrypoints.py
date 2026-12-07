@@ -1,7 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import cli
 from app.models.schema import VideoParams
@@ -37,23 +37,60 @@ class TestAINodesTaskEntrypoints(TestCase):
     def test_video_material_failure_retains_admitted_remote_id(self):
         params = VideoParams(video_subject="water", video_source="ai_nodes_video")
         error = AINodesTaskError("task_wait_timeout", task_id="remote-job", submission_key="submitted")
+        narration = "The river turns the water wheel."
         with (
             TemporaryDirectory() as folder,
             patch.object(task.utils, "task_dir", return_value=folder),
             patch.object(task.ai_nodes_platform, "get_client", return_value="client"),
-            patch.object(task.ai_nodes_tasks, "generate_video", side_effect=error) as generate,
+            patch.object(task.ai_nodes_longform, "generate_materials", side_effect=error) as generate,
             patch.object(task.sm, "state", MemoryState()),
         ):
-            self.assertIsNone(task.get_video_materials("task", params, ["water wheel"], 30))
+            self.assertIsNone(task.get_video_materials(
+                "task", params, ["water wheel"], 30,
+                video_script=narration, subtitle_path="captions.srt",
+            ))
             state = task.sm.state.get_task("task")
 
         self.assertEqual(state["failed_stage"], "materials")
         self.assertEqual(state["ai_nodes_task_id"], "remote-job")
         self.assertEqual(state["ai_nodes_submission_key"], "submitted")
         self.assertEqual(generate.call_count, 1)
-        self.assertEqual(generate.call_args.kwargs["seconds"], 4)
-        self.assertEqual(generate.call_args.kwargs["deadline_seconds"], 1800)
-        self.assertTrue(generate.call_args.kwargs["receipt_path"].endswith("/.ai-nodes-material.json"))
+        self.assertEqual(
+            generate.call_args.args,
+            ("client", "task", folder, params, narration, "captions.srt", 30, ["water wheel"]),
+        )
+        self.assertTrue(callable(generate.call_args.kwargs["progress_callback"]))
+
+    def test_h3_outputs_use_their_planned_timeline_even_with_random_shuffle_selected(self):
+        params = VideoParams(
+            video_subject="water", video_source="ai_nodes_video", video_count=2, video_concat_mode="random",
+            video_transition_mode="Shuffle", bgm_type="",
+        )
+        with (
+            TemporaryDirectory() as folder,
+            patch.object(task.utils, "task_dir", return_value=folder),
+            patch.object(task.sm, "state", MemoryState()),
+            patch.object(task.ai_nodes_longform, "combine_materials") as combine,
+            patch.object(task._render_backend, "combine_videos") as generic_combine,
+            patch.object(task._render_backend, "generate_video") as render,
+        ):
+            final, combined, warnings = task.generate_final_videos(
+                "task", params, ["h3-shot-1.mp4", "h3-shot-2.mp4"],
+                "narration.mp3", "captions.srt", 17,
+            )
+
+        self.assertEqual(combined, [str(Path(folder, f"combined-{i}.mp4")) for i in (1, 2)])
+        self.assertEqual(final, [str(Path(folder, f"final-{i}.mp4")) for i in (1, 2)])
+        self.assertEqual(combine.call_args_list, [
+            call(folder, i, output, params.n_threads)
+            for i, output in enumerate(combined, 1)
+        ])
+        generic_combine.assert_not_called()
+        self.assertEqual([invocation.kwargs["audio_path"] for invocation in render.call_args_list],
+                         ["narration.mp3", "narration.mp3"])
+        self.assertEqual([invocation.kwargs["subtitle_path"] for invocation in render.call_args_list],
+                         ["captions.srt", "captions.srt"])
+        self.assertEqual(warnings, [])
 
     def test_cli_accepts_both_ai_nodes_material_sources(self):
         for source in ("ai_nodes_image", "ai_nodes_video"):
@@ -78,7 +115,7 @@ class TestAINodesTaskEntrypoints(TestCase):
 
         self.assertEqual(result["failed_stage"], "preflight")
         self.assertIn("capability_not_ready", result["error"])
-        profile.assert_called_once_with("client", "media.video_generation.v2", "minimax-h3-text")
+        profile.assert_called_once_with("client", "media.video_generation.v2", "minimax-h3-keyframes-r3")
         script.assert_not_called()
         audio.assert_not_called()
 

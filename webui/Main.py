@@ -6228,7 +6228,10 @@ def _render_video_settings(panel, params):
             if params.video_source == "useapi_image":
                 st.caption(tr("useapi.net Nano Banana Images Help"))
             if params.video_source in AI_NODES_MEDIA_SOURCES:
-                st.caption(tr("AI Nodes Platform creates one asset for this task."))
+                if params.video_source == "ai_nodes_video":
+                    st.caption(tr("AI Nodes H3 Timeline Help"))
+                else:
+                    st.caption(tr("AI Nodes Platform creates one asset for this task."))
                 if not ai_nodes_platform.configured():
                     st.warning(tr("AI Nodes Platform credentials are configured by the server operator."))
             if params.video_source == "local":
@@ -6245,74 +6248,79 @@ def _render_video_settings(panel, params):
                     key="local_video_materials_uploader",
                 )
 
-            # 文案顺序匹配会从关键词生成到最终合成全程保持叙事顺序，因此开启时
-            # 顺序拼接是唯一符合实际执行逻辑的选项。同步控件值可避免界面仍显示
-            # “随机拼接”，同时保留用户原选择，关闭后自动恢复。
-            sync_script_order_concat_mode()
-            selected_concat_mode = stable_selectbox(
-                tr("Video Concat Mode"),
-                options=[value for _, value in video_concat_modes],
-                default_value=_saved_ui_choice(
-                    "video_concat_mode",
-                    [value for _, value in video_concat_modes],
-                    VideoConcatMode.random.value,
-                ),
-                key="video_concat_mode_select",
-                format_func=lambda value: dict(
-                    (v, label) for label, v in video_concat_modes
-                )[value],
-                disabled=bool(st.session_state.get("match_materials_to_script", False)),
-            )
-            params.video_concat_mode = VideoConcatMode(selected_concat_mode)
-
-            params.match_materials_to_script = st.checkbox(
-                tr("Match Materials to Script Order"),
-                help=tr("Match Materials to Script Order Help"),
-                key="match_materials_to_script",
-                on_change=sync_script_order_concat_mode,
-            )
-            _set_runtime_config(
-                "app",
-                "match_materials_to_script",
-                params.match_materials_to_script,
-            )
-            # 顺序匹配开启时，sequential 是派生出的强制值，不应覆盖用户在关闭
-            # 该功能时选择的拼接偏好；关闭后仍能恢复此前的 random/sequential。
-            if not params.match_materials_to_script:
-                _set_runtime_config(
-                    "ui", "video_concat_mode", params.video_concat_mode.value
+            if params.video_source == "ai_nodes_video":
+                params.video_concat_mode = VideoConcatMode.sequential
+                params.match_materials_to_script = True
+                params.video_transition_mode = VideoTransitionMode.none
+            else:
+                # 文案顺序匹配会从关键词生成到最终合成全程保持叙事顺序，因此开启时
+                # 顺序拼接是唯一符合实际执行逻辑的选项。同步控件值可避免界面仍显示
+                # “随机拼接”，同时保留用户原选择，关闭后自动恢复。
+                sync_script_order_concat_mode()
+                selected_concat_mode = stable_selectbox(
+                    tr("Video Concat Mode"),
+                    options=[value for _, value in video_concat_modes],
+                    default_value=_saved_ui_choice(
+                        "video_concat_mode",
+                        [value for _, value in video_concat_modes],
+                        VideoConcatMode.random.value,
+                    ),
+                    key="video_concat_mode_select",
+                    format_func=lambda value: dict(
+                        (v, label) for label, v in video_concat_modes
+                    )[value],
+                    disabled=bool(st.session_state.get("match_materials_to_script", False)),
                 )
+                params.video_concat_mode = VideoConcatMode(selected_concat_mode)
 
-            # 视频转场模式
-            video_transition_modes = [
-                (tr("None"), VideoTransitionMode.none.value),
-                (tr("Shuffle"), VideoTransitionMode.shuffle.value),
-                (tr("FadeIn"), VideoTransitionMode.fade_in.value),
-                (tr("FadeOut"), VideoTransitionMode.fade_out.value),
-                (tr("SlideIn"), VideoTransitionMode.slide_in.value),
-                (tr("SlideOut"), VideoTransitionMode.slide_out.value),
-                (tr("ZoomIn"), VideoTransitionMode.zoom_in.value),
-                (tr("ZoomOut"), VideoTransitionMode.zoom_out.value),
-            ]
-            selected_transition_mode = stable_selectbox(
-                tr("Video Transition Mode"),
-                options=[value for _, value in video_transition_modes],
-                default_value=_saved_ui_choice(
+                params.match_materials_to_script = st.checkbox(
+                    tr("Match Materials to Script Order"),
+                    help=tr("Match Materials to Script Order Help"),
+                    key="match_materials_to_script",
+                    on_change=sync_script_order_concat_mode,
+                )
+                _set_runtime_config(
+                    "app",
+                    "match_materials_to_script",
+                    params.match_materials_to_script,
+                )
+                # 顺序匹配开启时，sequential 是派生出的强制值，不应覆盖用户在关闭
+                # 该功能时选择的拼接偏好；关闭后仍能恢复此前的 random/sequential。
+                if not params.match_materials_to_script:
+                    _set_runtime_config(
+                        "ui", "video_concat_mode", params.video_concat_mode.value
+                    )
+
+                # 视频转场模式
+                video_transition_modes = [
+                    (tr("None"), VideoTransitionMode.none.value),
+                    (tr("Shuffle"), VideoTransitionMode.shuffle.value),
+                    (tr("FadeIn"), VideoTransitionMode.fade_in.value),
+                    (tr("FadeOut"), VideoTransitionMode.fade_out.value),
+                    (tr("SlideIn"), VideoTransitionMode.slide_in.value),
+                    (tr("SlideOut"), VideoTransitionMode.slide_out.value),
+                    (tr("ZoomIn"), VideoTransitionMode.zoom_in.value),
+                    (tr("ZoomOut"), VideoTransitionMode.zoom_out.value),
+                ]
+                selected_transition_mode = stable_selectbox(
+                    tr("Video Transition Mode"),
+                    options=[value for _, value in video_transition_modes],
+                    default_value=_saved_ui_choice(
+                        "video_transition_mode",
+                        [value for _, value in video_transition_modes],
+                        VideoTransitionMode.none.value,
+                    ),
+                    key="video_transition_mode_select",
+                    format_func=lambda value: dict(
+                        (v, label) for label, v in video_transition_modes
+                    )[value],
+                )
+                params.video_transition_mode = VideoTransitionMode(selected_transition_mode)
+                _set_runtime_config(
+                    "ui",
                     "video_transition_mode",
-                    [value for _, value in video_transition_modes],
-                    VideoTransitionMode.none.value,
-                ),
-                key="video_transition_mode_select",
-                format_func=lambda value: dict(
-                    (v, label) for label, v in video_transition_modes
-                )[value],
-            )
-            params.video_transition_mode = VideoTransitionMode(selected_transition_mode)
-            _set_runtime_config(
-                "ui",
-                "video_transition_mode",
-                params.video_transition_mode.value,
-            )
+                    params.video_transition_mode.value,
+                )
 
             video_aspect_ratios = [
                 (tr("Portrait"), VideoAspect.portrait.value),

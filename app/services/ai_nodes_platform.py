@@ -137,34 +137,40 @@ class AINodesClient:
     def get_asset(self, asset_id):
         return self.json_request("GET", _asset_path(asset_id)).get("asset") or {}
 
-    def upload_asset(self, source, *, on_reserved=None):
+    def upload_asset(self, source, *, on_reserved=None, asset_id=None):
         source = Path(source)
         if not source.is_file() or (size := source.stat().st_size) < 1:
             raise AINodesPlatformError("AI Nodes Platform requires a nonempty input file.")
         mime = _AUDIO_MIMES.get(source.suffix.lower()) or mimetypes.guess_type(source.name)[0]
         if not mime:
             raise AINodesPlatformError("AI Nodes Platform could not identify the input file's MIME type.")
-        initial = self.json_request(
-            "POST", "/api/v2/assets", payload={"name": source.name, "mime": mime, "bytes": size},
-        ).get("asset") or {}
-        asset_id = initial.get("id")
-        path = _asset_path(asset_id)
-        if on_reserved is not None:
-            on_reserved(asset_id)
+        if asset_id is None:
+            initial = self.json_request(
+                "POST", "/api/v2/assets", payload={"name": source.name, "mime": mime, "bytes": size},
+            ).get("asset") or {}
+            asset_id = initial.get("id")
+            path = _asset_path(asset_id)
+            if on_reserved is not None:
+                on_reserved(asset_id)
+            asset = None
+        else:
+            path = _asset_path(asset_id)
+            asset = self.get_asset(asset_id)
         with source.open("rb") as file:
             checksum = hashlib.file_digest(file, "sha256").hexdigest()
-            file.seek(0)
-            try:
-                with self._request(
-                    "PUT", path + "/content", headers={"Content-Type": mime, "Content-Length": str(size)},
-                    data=file, timeout=(8, 180),
-                ) as response:
-                    asset = _read_json(response).get("asset") or {}
-            except (AINodesPlatformError, requests.RequestException) as error:
-                # A lost response may already have finalized this same upload.
-                if getattr(error, "status", None) in {400, 401, 403, 413, 422, 429}:
-                    raise
-                asset = self.get_asset(asset_id)
+            if not asset or asset.get("status") != "ready":
+                file.seek(0)
+                try:
+                    with self._request(
+                        "PUT", path + "/content", headers={"Content-Type": mime, "Content-Length": str(size)},
+                        data=file, timeout=(8, 180),
+                    ) as response:
+                        asset = _read_json(response).get("asset") or {}
+                except (AINodesPlatformError, requests.RequestException) as error:
+                    # A lost response may already have finalized this same upload.
+                    if getattr(error, "status", None) in {400, 401, 403, 413, 422, 429}:
+                        raise
+                    asset = self.get_asset(asset_id)
         if (
             asset.get("id") != asset_id or asset.get("status") != "ready"
             or asset.get("bytes") != size or asset.get("sha256") != checksum

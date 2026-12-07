@@ -7,7 +7,7 @@
 | 生成视频文案 | `POST /v1/chat/completions` | `deepseek-flash` | 家庭部署的 `POST /api/v1/scripts` 真实生成，返回 117 字中文旁白 |
 | 生成素材关键词 | `POST /v1/chat/completions` | `deepseek-flash` | 真实通过，应用将响应解析为关键词列表 |
 | 从提示词生成图片素材 | v2 异步任务 `media.image_generation.h3.v2` | `minimax-h3-image-text` | 家庭部署下载并完整解码原任务的 1024×1024 PNG |
-| 从提示词生成视频素材 | v2 异步任务 `media.video_generation.v2` | `minimax-h3-text` | 家庭部署复验原任务的 4.46 秒 H.264/AAC 视频，1344×768 |
+| 按旁白生成并拼接 H3 视频素材 | v2 异步任务 `media.video_generation.v2` | `minimax-h3-keyframes-r3` | 按实际旁白时长分镜，支持原生横屏、竖屏和方形画幅 |
 | 将配音转成字幕 | `POST /api/v2/assets`、`PUT /api/v2/assets/{id}/content`，再提交 `speech.asr.v2` | `local-asr-v2`（SenseVoice） | 家庭部署下载并校验原任务的识别 JSON、文本及分段 SRT |
 | 自动配音 | v2 异步任务 `speech.tts.v2` | `sherpa-melo-zh-v2`，固定中文音色 `melo-zh-cn-v1` | 家庭部署 `POST /api/v1/audio` 真实合成。平台归档 WAV，MoneyPrinterTurbo 输出 4.31 秒、44.1 kHz 单声道 MP3 |
 
@@ -44,14 +44,16 @@
 
 ## MoneyPrinterTurbo 素材处理
 
-H3 的成片入口为素材排队与生成预留 30 分钟。共享资源繁忙时，平台排队可能超过此时限。重跑同一任务时使用已保存的提交收据，继续查询原任务。已用平台返回的文生视频素材在家庭 PC 的隔离容器生成 1920×1080 H.264 成片。
+AI Nodes H3 视频以旁白为时间轴。有字幕时优先参考字幕时点，无字幕时按稿件内容估算对应时间。分镜请求使用整条叙事顺序，为各段生成独立提示词。每段请求 4 秒或 5 秒，并在 30 fps 时间轴上裁切到对应的旁白区间。连续镜头以上一段实际播放的尾帧作为首帧，换场通过 H3 图片生成提供新关键帧。连续场景最多延伸三段，再生成新关键帧。
 
-`app.services.ai_nodes_tasks.generate_image` 支持传入已上传的参考图资产 ID 和 `minimax-h3-image-edit` 档位。`generate_video` 支持传入首帧资产 ID 和 `minimax-h3-first-frame` 档位。WebUI 现有的 AI Nodes 素材入口使用文生图和文生视频档位。
+H3 的视频时序由分镜计划决定，场景之间按计划切换，成片使用 MoneyPrinterTurbo 的旁白、字幕和配乐。每个视频片段和每张新关键帧各占一次平台模型调用，且每段最多等待 30 分钟后返回可查询的原任务信息。分镜、首帧资产 ID、提交收据和已验证成片素材保存在任务目录的 `ai-nodes-h3/`。使用相同任务 ID 重跑时，已完成的素材可复用。平台明确拒绝的限额请求可在有额度后用同一个幂等键重新预检和提交。
+
+`app.services.ai_nodes_tasks.generate_image` 支持传入已上传的参考图资产 ID 和 `minimax-h3-image-edit` 档位。`generate_video` 可传入首帧资产 ID。通过 `minimax-h3-keyframes-r3` 还能指定画幅和 seed。
 
 ## 启用
 
 在 WebUI 和 API 进程上设置 `AI_NODES_BASE_URL`、`AI_NODES_APP_ID`、`AI_NODES_API_KEY`。Base URL 使用平台 HTTPS origin，无需附加 `/v1`。若自有接入网关要求独立认证头，可设置 `AI_NODES_GATEWAY_AUTHORIZATION`。
 
-在 WebUI 的 LLM 设置中选择 **AI Nodes Platform**，在素材来源中选择 **AI Nodes Platform Image** 或 **AI Nodes Platform Video**。每次素材任务生成一个平台产物，沿用本地视频合成。选择 **AI Nodes Platform TTS** 后，Sherpa 档位会显示固定音色 `melo-zh-cn-v1`，并按 240 字上限分段合成较长的旁白。可配置音色的档位提供音色 ID 输入框。字幕选择 **AI Nodes Platform ASR**，使用平台返回的分段时间码。
+在 WebUI 的 LLM 设置中选择 **AI Nodes Platform**，在素材来源中选择 **AI Nodes Platform Image** 或 **AI Nodes Platform Video**。选择 **AI Nodes Platform TTS** 后，Sherpa 档位会显示固定音色 `melo-zh-cn-v1`，并按 240 字上限分段合成较长的旁白。可配置音色的档位提供音色 ID 输入框。字幕选择 **AI Nodes Platform ASR**，使用平台返回的分段时间码。
 
 CLI 素材来源为 `--video-source ai_nodes_image`、`--video-source ai_nodes_video`，Sherpa 配音使用 `--voice-name ai-nodes:melo-zh-cn-v1`。字幕由 `config.toml` 的 `[app]` 下 `subtitle_provider = "ai_nodes_platform"` 启用。可通过 `AI_NODES_LLM_MODEL`、`AI_NODES_TTS_PROFILE` 和 `AI_NODES_ASR_PROFILE` 覆盖模型或档位。

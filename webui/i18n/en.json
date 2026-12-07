@@ -274,6 +274,7 @@
     "AI Nodes Platform ASR": "AI Nodes Platform ASR",
     "AI Nodes Platform ASR uses sentence timing.": "AI Nodes Platform ASR uses sentence timing.",
     "AI Nodes Platform creates one asset for this task.": "AI Nodes Platform creates one asset for this task.",
+    "AI Nodes H3 Timeline Help": "H3 follows the narration in order. Each shot requests up to 5 seconds. Continuous shots use the preceding shot’s last visible frame, and new scenes use a fresh keyframe. Each generated shot and keyframe uses a platform call.",
     "AI Nodes Platform credentials are configured by the server operator.": "AI Nodes Platform credentials are configured by the server operator.",
     "Voice ID": "Voice ID",
     "Subtitle Provider": "Subtitle Provider",
