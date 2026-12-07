@@ -1,6 +1,6 @@
 # AI Nodes Platform API 适配清单
 
-验收使用体验应用的 Key 和合成输入。新部署 Key 已在家庭 Kubernetes 的 WebUI 和 API 启用。表中记录实际生成、归档复验或接口预检的结果。
+初次验收使用体验应用的 Key 和合成输入。家庭 Kubernetes 的 WebUI 和 API 现用 `moneyprinterturbo` 专用应用。表中记录实际生成、归档复验或接口预检的结果。
 
 | MoneyPrinterTurbo 入口 | 平台 API | 模型或档位 | 验收结果 |
 | --- | --- | --- | --- |
@@ -10,6 +10,7 @@
 | 按旁白生成并拼接 H3 视频素材 | v2 异步任务 `media.video_generation.v2` | `minimax-h3-keyframes-r3`、`minimax-h3-text` | 按实际旁白时长分镜，支持原生横屏、竖屏和方形画幅 |
 | 将配音转成字幕 | `POST /api/v2/assets`、`PUT /api/v2/assets/{id}/content`，再提交 `speech.asr.v2` | `local-asr-v2`（SenseVoice） | 家庭部署下载并校验原任务的识别 JSON、文本及分段 SRT |
 | 自动配音 | v2 异步任务 `speech.tts.v2` | `sherpa-melo-zh-v2`，固定中文音色 `melo-zh-cn-v1` | 家庭部署 `POST /api/v1/audio` 真实合成。平台归档 WAV，MoneyPrinterTurbo 输出 4.31 秒、44.1 kHz 单声道 MP3 |
+| 自动配音 | `POST /v1/audio/speech` | MiniMax `uca-minimax-speech-v2-canary`，`male-qn-qingse` 和 `female-chengshu` | 家庭专用应用实际合成两种音色。归档下载并完整解码为 3.492 秒和 2.988 秒的 MP3 |
 
 文本模型由 `GET /v1/models` 列出。异步任务通过 `GET /api/v2/capabilities` 发现应用可执行的档位，经 `POST /api/v2/preflights` 预检、`POST /api/v2/tasks` 幂等提交、`GET /api/v2/tasks/{id}` 查询，再从平台同源资产路径下载和校验产物。
 
@@ -77,7 +78,7 @@ H3 的视频时序由分镜计划决定，场景之间按计划切换，成片�
 
 ### 配音模型和音色
 
-在「音频设置」选「自动配音」→「AI Nodes Platform 配音」，再选择「配音模型」和「配音音色」。模型列表取自应用可执行的 `speech.tts.v2` 档位及获授权的 MiniMax 同步模型。音色随模型切换，短句试听、完整试听和视频任务使用同一个选择。
+在「音频设置」选「自动配音」→「AI Nodes Platform 配音」，再选择「配音模型」和音色。模型列表取自应用可执行的 `speech.tts.v2` 档位及获授权的 MiniMax 同步模型。音色随模型切换，短句试听、完整试听和视频任务使用同一个选择。
 
 - **Sherpa MeloTTS** 使用固定普通话音色 `melo-zh-cn-v1`，长稿按 240 字分段。
 - **MiniMax TTS** 提供 `male-qn-qingse`（青涩青年）和 `female-chengshu`（成熟女声）两个预设，也可以输入该模型支持的音色 ID。长稿按每段最多 1,500 字合成。任务收据记录平台调用和音频资产，重试下载时复用已归档的音频。
