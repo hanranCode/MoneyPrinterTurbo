@@ -1728,20 +1728,16 @@ def _run_pipeline(
         try:
             client = ai_nodes_platform.get_client()
             if ai_nodes_material and params.video_source == "ai_nodes_video":
-                if not ai_nodes_longform.plan_path(utils.task_dir(task_id)).is_file():
-                    ai_nodes_tasks.select_profile(client, *ai_nodes_material)
-                    aspect = getattr(params.video_aspect, "value", params.video_aspect)
-                    opening_profile = (
-                        ai_nodes_longform.TEXT_VIDEO_PROFILE if aspect == "16:9" else ai_nodes_longform.IMAGE_PROFILE
-                    )
-                    ai_nodes_tasks.select_profile(client, *opening_profile)
+                ai_nodes_longform.preflight(
+                    client, utils.task_dir(task_id), params.ai_nodes_video_model, params.video_aspect,
+                )
             elif ai_nodes_material and not path.isfile(_ai_nodes_material_receipt(task_id)):
                 ai_nodes_tasks.select_profile(client, *ai_nodes_material)
             if ai_nodes_tts and not path.isfile(path.join(utils.task_dir(task_id), ".ai-nodes-speech.json")):
                 ai_nodes_tasks.select_profile(client, "speech.tts.v2", voice.ai_nodes_tts_profile_id())
             if ai_nodes_asr and not path.isfile(path.join(utils.task_dir(task_id), ".ai-nodes-asr.json")):
                 ai_nodes_tasks.select_profile(client, "speech.asr.v2", subtitle.ai_nodes_asr_profile_id())
-        except (ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError) as error:
+        except (ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError, ValueError) as error:
             return _mark_task_failed(
                 task_id, "preflight", str(error), details=_ai_nodes_failure_details(error)
             )

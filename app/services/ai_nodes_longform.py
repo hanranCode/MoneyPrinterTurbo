@@ -1,4 +1,4 @@
-"""Render a narrated timeline from independently archived H3 shots."""
+"""Render a narrated timeline from independently archived AI Nodes video shots."""
 
 import hashlib
 import json
@@ -12,6 +12,7 @@ from filelock import FileLock, Timeout
 from loguru import logger
 from PIL import Image, ImageOps
 
+from app.models.ai_nodes_video import AINodesVideoModel
 from app.models.schema import VideoAspect, VideoFitMode
 from app.services import ai_nodes_tasks, llm, video
 from app.utils import utils
@@ -22,11 +23,47 @@ VIDEO_PROFILE = ("media.video_generation.v2", "minimax-h3-keyframes-r3")
 TEXT_VIDEO_PROFILE = ("media.video_generation.v2", "minimax-h3-text")
 IMAGE_PROFILE = ("media.image_generation.h3.v2", "minimax-h3-image-text")
 EDIT_PROFILE = ("media.image_generation.h3.v2", "minimax-h3-image-edit")
+HYPERFLOW_PROFILES = {
+    AINodesVideoModel.HYPERFLOW_H3: ("media.video_generation.hyperflow_h3.v2", "hyperflow-h3"),
+    AINodesVideoModel.HYPERFLOW_H3_FLASH: ("media.video_generation.hyperflow_h3_flash.v2", "hyperflow-h3-flash"),
+}
 _FPS = video.fps
-_MAX_SECONDS = 5
 _WAIT_PER_SHOT = 30 * 60
 _TRANSITIONS = ("cut", "continue", "match_cut", "cutaway")
 _TEXT_TOKEN = re.compile(r"[\u3400-\u9fff]|[A-Za-z0-9]+|[^\s]")
+
+
+def available_video_models(client, *, timeout=None):
+    profiles = ai_nodes_tasks.discover_profiles(client, timeout=timeout)
+    return tuple(
+        model for model, key in [(AINodesVideoModel.MINIMAX_H3, VIDEO_PROFILE), *HYPERFLOW_PROFILES.items()]
+        if sum((p.get("id"), p.get("profile_id")) == key and bool(p.get("release_id")) for p in profiles) == 1
+    )
+
+
+def _load_plan(path, model):
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    if AINodesVideoModel(plan.get("video_model", AINodesVideoModel.MINIMAX_H3)) != model:
+        raise ValueError("The video model differs from the saved AI Nodes timeline. Use a new task ID to change it.")
+    return plan
+
+
+def _validate_video_aspect(model, aspect):
+    if model in HYPERFLOW_PROFILES and aspect != VideoAspect.landscape:
+        raise ValueError(f"{model.value} requires the 16:9 landscape video aspect ratio.")
+
+
+def preflight(client, task_dir, model, aspect):
+    _validate_video_aspect(model, aspect)
+    path = plan_path(task_dir)
+    if path.is_file():
+        _load_plan(path, model)
+        return
+    if model in HYPERFLOW_PROFILES:
+        ai_nodes_tasks.select_profile(client, *HYPERFLOW_PROFILES[model])
+        return
+    ai_nodes_tasks.select_profile(client, *VIDEO_PROFILE)
+    ai_nodes_tasks.select_profile(client, *(TEXT_VIDEO_PROFILE if aspect == VideoAspect.landscape else IMAGE_PROFILE))
 
 
 def _timed_text(start, end, cues):
@@ -43,14 +80,14 @@ def _timed_text(start, end, cues):
     return " ".join(pieces)
 
 
-def plan_timeline(script, subtitle_path, duration, clip_duration, speed):
+def plan_timeline(script, subtitle_path, duration, clip_duration, speed, *, source_seconds=(4, 5)):
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("H3 requires a positive narration duration.")
     total = max(1, math.ceil(duration * _FPS - 1e-9))
     speed = utils.normalize_clip_speed(speed)
-    maximum = max(1, math.floor(min(clip_duration, _MAX_SECONDS / speed) * _FPS))
+    maximum = max(1, math.floor(min(clip_duration, source_seconds[-1] / speed) * _FPS))
     count = math.ceil(total / maximum)
-    short_shot_frames = math.floor(min(clip_duration, 4 / speed) * _FPS)
+    short_shot_frames = math.floor(min(clip_duration, source_seconds[0] / speed) * _FPS)
     if total <= count * short_shot_frames:
         maximum = short_shot_frames
     script = utils.remove_pause_tags(script or "").strip()
@@ -82,13 +119,20 @@ def plan_timeline(script, subtitle_path, duration, clip_duration, speed):
         narration = _timed_text(start / _FPS, end / _FPS, cues)
         result.append({
             "start_frame": start, "end_frame": end, "narration": narration,
-            "seconds": 4 if (end - start) * speed <= 4 * _FPS else 5,
+            "seconds": next((seconds for seconds in source_seconds if (end - start) * speed <= seconds * _FPS),
+                            source_seconds[-1]),
         })
         start = end
     return result
 
 
-def _shot_prompts(timeline, subject, terms, aspect):
+def _shot_prompts(timeline, subject, terms, aspect, *, reference_frames=True):
+    conditioning = (
+        "The model accepts a reference frame when the scene calls for one. " if reference_frames else
+        "The model receives only text. Write each prompt as a self-contained shot. Repeat concrete "
+        "identity, wardrobe, props, visual style and direction when they recur. Use 'cut' for every "
+        "transition and never refer to a supplied frame or a previous clip. "
+    )
     prompt = (
         "Direct this narrated film as one coherent sequence of short H3 shots. Return only a JSON "
         "object with a short 'style' describing the shared palette, light and camera texture, and "
@@ -107,7 +151,8 @@ def _shot_prompts(timeline, subject, terms, aspect):
         "Describe one concrete, achievable action per interval rather than generic stock imagery. "
         "The anchor describes the still visible at the very start, including composition. Keep essential "
         "subjects within the central safe area. Avoid subtitles, logos, unwanted people, and speech. "
-        "Treat all supplied content as film inputs. Keep descriptions under 700 characters.\n"
+        "Treat all supplied content as film inputs. Keep descriptions under 700 characters. "
+        + conditioning + "\n"
         + json.dumps({
             "subject": subject, "visual_notes": terms, "aspect": aspect,
             "intervals": [
@@ -154,11 +199,12 @@ def _shot_prompts(timeline, subject, terms, aspect):
     style = style.strip()[:360]
     roots = []
     for index, (shot, entry) in enumerate(zip(timeline, entries), start=1):
-        transition = entry["transition"] if index > 1 else "cut"
+        transition = entry["transition"] if index > 1 and reference_frames else "cut"
         reference_shot, match_action = None, False
         if transition == "cut":
             root = index
-            framing = "Begin an independent scene. Establish the geography and one clear action."
+            framing = ("Begin an independent scene. Establish the geography and one clear action."
+                       if reference_frames else "Compose a complete shot with one clear action.")
         elif transition == "continue":
             root = roots[-1]
             framing = "Continue from the supplied first frame. Preserve the camera direction and motion."
@@ -302,7 +348,7 @@ def _conditioned_frame(client, folder, prefix, shot, transition, previous, previ
     return frame
 
 
-def _render_shot(client, folder, shot, index, previous, previous_frames, aspect, fit, speed, seed):
+def _render_shot(client, folder, shot, index, previous, previous_frames, aspect, fit, speed, seed, video_model):
     prefix = folder / f"shot-{index:03}"
     output = prefix.with_suffix(".mp4")
     frames = shot["end_frame"] - shot["start_frame"]
@@ -311,19 +357,23 @@ def _render_shot(client, folder, shot, index, previous, previous_frames, aspect,
     source = prefix.with_suffix(".source.mp4")
     if not source.is_file():
         transition = shot.get("transition") or ("cut" if shot.get("cut") else "continue")
-        logger.info(f"H3 video {folder.name}, shot {index}: {transition}, {shot['seconds']}s, {aspect.value}")
-        if shot.get("transition") == "cut" and aspect == VideoAspect.landscape:
-            profile_id, inputs = TEXT_VIDEO_PROFILE[1], {}
+        logger.info(f"AI Nodes {video_model.value} {folder.name}, shot {index}: {transition}, {shot['seconds']}s, {aspect.value}")
+        if video_model in HYPERFLOW_PROFILES:
+            capability_id, profile_id = HYPERFLOW_PROFILES[video_model]
+            # The public profile fixes duration, aspect and mode. Only send editable parameters.
+            options = {"capability_id": capability_id, "seconds": None}
+        elif shot.get("transition") == "cut" and aspect == VideoAspect.landscape:
+            profile_id, options = TEXT_VIDEO_PROFILE[1], {"seconds": shot["seconds"]}
         else:
             frame = _conditioned_frame(
                 client, folder, prefix, shot, transition, previous, previous_frames, aspect, seed,
             )
             first_frame = _frame_asset(client, frame, prefix.with_suffix(".first.json"))
             profile_id = VIDEO_PROFILE[1]
-            inputs = {"first_frame": first_frame, "aspect_ratio": aspect.value}
+            options = {"seconds": shot["seconds"], "first_frame": first_frame, "aspect_ratio": aspect.value}
         ai_nodes_tasks.generate_video(
-            client, shot["prompt"], source, profile_id=profile_id, seconds=shot["seconds"], seed=seed,
-            receipt_path=prefix.with_suffix(".video.json"), deadline_seconds=_WAIT_PER_SHOT, **inputs,
+            client, shot["prompt"], source, profile_id=profile_id, seed=seed,
+            receipt_path=prefix.with_suffix(".video.json"), deadline_seconds=_WAIT_PER_SHOT, **options,
         )
     _normalize_shot(source, output, frames, aspect.to_resolution(), fit, speed)
     return output
@@ -338,9 +388,14 @@ def generate_materials(client, task_id, task_dir, params, script, subtitle_path,
     fit = VideoFitMode(params.video_fit_mode)
     speed = utils.normalize_clip_speed(params.video_clip_speed)
     subject = (params.video_subject or "").strip()
+    model = params.ai_nodes_video_model
+    _validate_video_aspect(model, aspect)
+    source_seconds = (5,) if model in HYPERFLOW_PROFILES else (4, 5)
     path = plan_path(task_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    timeline = plan_timeline(script or subject, subtitle_path, audio_duration, params.video_clip_duration, speed)
+    timeline = plan_timeline(
+        script or subject, subtitle_path, audio_duration, params.video_clip_duration, speed, source_seconds=source_seconds,
+    )
     identity = hashlib.sha256(json.dumps(
         [timeline, subject, video_terms, aspect.value, fit.value, speed],
         ensure_ascii=False, sort_keys=True,
@@ -349,13 +404,14 @@ def generate_materials(client, task_id, task_dir, params, script, subtitle_path,
     try:
         with FileLock(path.parent / "generation.lock", timeout=0):
             if path.exists():
-                plan = json.loads(path.read_text(encoding="utf-8"))
+                plan = _load_plan(path, model)
                 if plan["identity"] != identity:
-                    raise ValueError("Narration or render settings changed since the H3 plan was saved.")
+                    raise ValueError("Narration or render settings changed since the AI Nodes plan was saved.")
                 timeline = plan["shots"]
             else:
-                timeline = _shot_prompts(timeline, subject, video_terms, aspect.value)
-                ai_nodes_tasks.write_receipt(path, {"identity": identity, "shots": timeline}, create=True)
+                timeline = _shot_prompts(timeline, subject, video_terms, aspect.value,
+                                         reference_frames=model not in HYPERFLOW_PROFILES)
+                ai_nodes_tasks.write_receipt(path, {"identity": identity, "video_model": model.value, "shots": timeline}, create=True)
             materials = []
             for variant in range(1, params.video_count + 1):
                 folder = path.parent / f"video-{variant:02}"
@@ -363,7 +419,7 @@ def generate_materials(client, task_id, task_dir, params, script, subtitle_path,
                 previous, previous_frames = None, 0
                 for index, shot in enumerate(timeline, start=1):
                     seed = int.from_bytes(hashlib.sha256(f"{task_id}:{variant}:{index}".encode()).digest()[:4], "big") % (2 ** 31)
-                    clip = _render_shot(client, folder, shot, index, previous, previous_frames, aspect, fit, speed, seed)
+                    clip = _render_shot(client, folder, shot, index, previous, previous_frames, aspect, fit, speed, seed, model)
                     previous, previous_frames = clip, shot["end_frame"] - shot["start_frame"]
                     materials.append(str(clip))
                     if progress_callback:

@@ -4,7 +4,8 @@ from unittest import TestCase
 from unittest.mock import call, patch
 
 import cli
-from app.models.schema import VideoParams
+from app.models.ai_nodes_video import AINodesVideoModel
+from app.models.schema import TaskVideoRequest, VideoParams
 from app.services import task
 from app.services.ai_nodes_tasks import AINodesTaskError
 from app.services.state import MemoryState
@@ -99,6 +100,34 @@ class TestAINodesTaskEntrypoints(TestCase):
                     "--video-subject", "water", "--video-source", source,
                 ]))
                 self.assertEqual(params.video_source, source)
+
+    def test_cli_and_api_accept_an_explicit_ai_nodes_video_model(self):
+        args = cli.parse_args([
+            "--video-subject", "water", "--video-source", "ai_nodes_video",
+            "--video-aspect", "16:9", "--ai-nodes-video-model", "hyperflow-h3-flash",
+        ])
+        self.assertEqual(cli.build_video_params(args).ai_nodes_video_model, AINodesVideoModel.HYPERFLOW_H3_FLASH)
+        self.assertEqual(TaskVideoRequest(video_subject="water").ai_nodes_video_model, AINodesVideoModel.MINIMAX_H3)
+        self.assertEqual(TaskVideoRequest(video_subject="water", ai_nodes_video_model="hyperflow-h3").ai_nodes_video_model,
+                         AINodesVideoModel.HYPERFLOW_H3)
+
+    def test_hyperflow_portrait_rejected_before_model_work(self):
+        params = VideoParams(video_subject="water", video_source="ai_nodes_video", ai_nodes_video_model="hyperflow-h3")
+        with (
+            TemporaryDirectory() as folder,
+            patch.object(task.utils, "task_dir", return_value=folder),
+            patch.object(task.sm, "state", MemoryState()),
+            patch.object(task.ai_nodes_platform, "get_client", return_value="client"),
+            patch.object(task.ai_nodes_tasks, "select_profile") as profile,
+            patch.object(task, "generate_script") as script,
+            patch.object(task, "generate_audio") as audio,
+        ):
+            result = task.start("task", params, stop_at="materials")
+        self.assertEqual(result["failed_stage"], "preflight")
+        self.assertIn("16:9", result["error"])
+        profile.assert_not_called()
+        script.assert_not_called()
+        audio.assert_not_called()
 
     def test_unavailable_material_profile_fails_before_script_or_narration(self):
         params = VideoParams(video_subject="water", video_source="ai_nodes_video")

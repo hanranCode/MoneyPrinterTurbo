@@ -13,6 +13,8 @@ from uuid import UUID, uuid4
 
 from loguru import logger
 
+from app.models.ai_nodes_video import AINodesVideoModel
+
 if TYPE_CHECKING:
     from app.models.schema import MaterialInfo, VideoParams
 
@@ -370,8 +372,14 @@ Batch manifests:
         choices=_CLI_VIDEO_SOURCES,
         help=(
             "video material provider; ai_nodes_image/ai_nodes_video use the configured "
-            "AI Nodes Platform application quota for one generated source per task"
+            "AI Nodes Platform application"
         ),
+    )
+    material_group.add_argument(
+        "--ai-nodes-video-model",
+        choices=[model.value for model in AINodesVideoModel],
+        default=None,
+        help="model for ai_nodes_video, defaults to MiniMax H3; HyperFlow requires --video-aspect 16:9",
     )
     material_group.add_argument(
         "--video-materials",
@@ -1023,6 +1031,7 @@ def build_video_params(args: argparse.Namespace) -> VideoParams:
     }
 
     optional_arg_names = [
+        "ai_nodes_video_model",
         "video_language",
         "paragraph_number",
         "video_script_prompt",

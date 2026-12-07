@@ -179,6 +179,21 @@ def test_settings_preset_round_trip_preserves_generation_settings():
     assert restored["paragraph_number"] == 3
 
 
+def test_settings_preset_round_trip_preserves_ai_nodes_model_and_defaults_older_presets():
+    params = VideoParams(
+        video_subject="a cat",
+        video_source="ai_nodes_video",
+        video_aspect="16:9",
+        ai_nodes_video_model="hyperflow-h3-flash",
+    ).model_dump(mode="json")
+    restored = parse_settings_preset(_encode(build_settings_preset_payload(params, "1")))
+    assert restored["ai_nodes_video_model"] == "hyperflow-h3-flash"
+
+    params.pop("ai_nodes_video_model")
+    restored = parse_settings_preset(_encode(build_settings_preset_payload(params, "1")))
+    assert restored["ai_nodes_video_model"] == "minimax-h3"
+
+
 def test_settings_preset_round_trip_preserves_builtin_bgm_filename():
     params = VideoParams(
         video_subject="a cat",

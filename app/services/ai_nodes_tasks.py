@@ -39,16 +39,19 @@ def _identifier(value, field):
     return identifier
 
 
-def select_profile(client, capability_id, profile_id=None):
-    response = client.json_request("GET", "/api/v2/capabilities")
+def discover_profiles(client, *, timeout=None):
+    options = {"timeout": timeout} if timeout is not None else {}
+    response = client.json_request("GET", "/api/v2/capabilities", **options)
     profiles = response.get("data") if isinstance(response, dict) else None
     if not isinstance(profiles, list):
         raise AINodesTaskError("invalid_capability_catalog")
+    return [profile for profile in profiles if isinstance(profile, dict) and profile.get("executable") is True]
+
+
+def select_profile(client, capability_id, profile_id=None):
     matching = [
-        profile for profile in profiles
-        if isinstance(profile, dict)
-        and profile.get("id") == capability_id
-        and profile.get("executable") is True
+        profile for profile in discover_profiles(client)
+        if profile.get("id") == capability_id
         and (profile_id is None or profile.get("profile_id") == profile_id)
     ]
     if len(matching) != 1:
@@ -292,15 +295,18 @@ def generate_image(
 def generate_video(
     client, prompt, destination, *, profile_id="minimax-h3-text", seconds=4,
     first_frame=None, aspect_ratio=None, seed=None, deadline_seconds=900, receipt_path=None,
+    capability_id="media.video_generation.v2",
 ):
     """Generate an archived MP4, optionally from an existing first-frame asset ID."""
     inputs = {"first_frame": {"asset_id": first_frame}} if first_frame is not None else {}
-    parameters = {"prompt": prompt, "seconds": seconds}
+    parameters = {"prompt": prompt}
+    if seconds is not None:
+        parameters["seconds"] = seconds
     if aspect_ratio is not None:
         parameters["aspect_ratio"] = aspect_ratio
     if seed is not None:
         parameters["seed"] = seed
-    task = run_capability(client, "media.video_generation.v2", profile_id=profile_id,
+    task = run_capability(client, capability_id, profile_id=profile_id,
                           inputs=inputs, parameters=parameters,
                           deadline_seconds=deadline_seconds, receipt_path=receipt_path)
     return download_artifact(client, task, "primary", destination, max_bytes=200_000_000)

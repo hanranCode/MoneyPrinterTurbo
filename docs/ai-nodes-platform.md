@@ -42,9 +42,21 @@
 | Wan Animate `media.character_animation.v1` | 单人全身参考图、全身驱动视频 | 512×512 H.264 MP4，30 fps、17 帧。首个半身样本返回 `PERSON_COUNT_UNSUPPORTED` |
 | Wan VACE `media.video_edit.v1` | 合成人像、Canny 控制视频、提示词 | 512×512 H.264 MP4，16 fps、17 帧 |
 
+## MoneyPrinterTurbo 视频模型
+
+在素材来源选择 **AI Nodes Platform Video**，然后选择视频生成模型。下拉框从当前应用的可执行档位读取可用模型。
+
+| 模型 | 画幅 | 素材生成 |
+| --- | --- | --- |
+| MiniMax H3 FP8（默认） | 16:9、9:16、1:1 | 按分镜选择文生视频或首帧引导，每段请求 4 或 5 秒 |
+| HyperFlow H3 | 16:9 | 纯文生视频，每段固定请求 5 秒和 8 步推理 |
+| HyperFlow H3 Flash | 16:9 | 纯文生视频，每段固定请求 5 秒，采用平台默认 6 步推理 |
+
+CLI 用 `--video-source ai_nodes_video --ai-nodes-video-model hyperflow-h3-flash --video-aspect 16:9` 选择 Flash。`POST /api/v1/videos` 可传 `video_source: "ai_nodes_video"`、`ai_nodes_video_model: "hyperflow-h3-flash"` 和 `video_aspect: "16:9"`。通用模型 ID 为 `minimax-h3`、`hyperflow-h3`、`hyperflow-h3-flash`，历史任务及省略字段的请求默认 `minimax-h3`。任务保存所选模型，续跑时更换模型需要新任务 ID。
+
 ## MoneyPrinterTurbo 素材处理
 
-AI Nodes H3 视频以旁白为时间轴。有字幕时优先参考字幕时点，无字幕时按稿件内容估算对应时间。分镜沿整条叙事设计镜别、动作、光线和统一的画面风格。每段请求 4 秒或 5 秒，并在 30 fps 时间轴上裁切到对应的旁白区间。
+视频以旁白为时间轴。有字幕时优先参考字幕时点，无字幕时按稿件内容估算对应时间。分镜沿整条叙事设计镜别、动作、光线和统一的画面风格，每段在 30 fps 时间轴上裁切到对应的旁白区间。HyperFlow 通过每镜提示词复述主体和场景特征维持连贯。MiniMax H3 FP8 的参考帧处理如下。
 
 | 镜头关系 | 参考处理 |
 | --- | --- |

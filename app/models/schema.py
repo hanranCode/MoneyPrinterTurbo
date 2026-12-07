@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from app.config import config
+from app.models.ai_nodes_video import AINodesVideoModel
 
 # 忽略 Pydantic 的特定警告
 warnings.filterwarnings(
@@ -129,6 +130,7 @@ class VideoParams(BaseModel):
     video_count: int = Field(default=1, ge=1)
 
     video_source: Optional[str] = "pexels"
+    ai_nodes_video_model: AINodesVideoModel = AINodesVideoModel.MINIMAX_H3
     video_materials: Optional[List[MaterialInfo]] = (
         None  # Materials used to generate the video
     )

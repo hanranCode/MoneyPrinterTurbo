@@ -12,8 +12,70 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from app.models.ai_nodes_video import AINodesVideoModel
 from app.models.schema import VideoAspect, VideoParams
 from app.services import ai_nodes_longform
+
+
+def test_video_model_list_uses_executable_provider_profiles():
+    def row(capability, profile, *, executable=True):
+        return dict(id=capability, profile_id=profile, release_id="r1", executable=executable)
+
+    client = Mock()
+    client.json_request.return_value = {"data": [
+        row(*ai_nodes_longform.VIDEO_PROFILE),
+        row(*ai_nodes_longform.TEXT_VIDEO_PROFILE),
+        row(*ai_nodes_longform.HYPERFLOW_PROFILES[AINodesVideoModel.HYPERFLOW_H3], executable=False),
+        row(*ai_nodes_longform.HYPERFLOW_PROFILES[AINodesVideoModel.HYPERFLOW_H3_FLASH]),
+        row("media.video_reference_generation.v2", "minimax-h3-ref2va"),
+    ]}
+    assert ai_nodes_longform.available_video_models(client) == (
+        AINodesVideoModel.MINIMAX_H3, AINodesVideoModel.HYPERFLOW_H3_FLASH,
+    )
+    client.json_request.assert_called_once_with("GET", "/api/v2/capabilities")
+
+
+@pytest.mark.parametrize("model", [AINodesVideoModel.HYPERFLOW_H3, AINodesVideoModel.HYPERFLOW_H3_FLASH])
+def test_hyperflow_requests_only_supported_fields_and_pins_saved_model(model, tmp_path, monkeypatch):
+    tasks = ai_nodes_longform.ai_nodes_tasks
+    client = Mock()
+    request = Mock(return_value={"id": "remote"})
+    normalize = Mock(side_effect=lambda _source, output, *_: output.touch())
+    monkeypatch.setattr(tasks, "run_capability", request)
+    monkeypatch.setattr(tasks, "download_artifact", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(ai_nodes_longform, "_normalize_shot", normalize)
+    monkeypatch.setattr(ai_nodes_longform.llm, "_generate_response", lambda *_args, **_kwargs: json.dumps({
+        "style": "Natural light.",
+        "shots": [
+            {"transition": "cut", "anchor": "A boat", "prompt": "A wooden boat enters the creek."},
+            {"transition": "continue", "anchor": "A dock", "prompt": "A wooden boat reaches the dock."},
+        ],
+    }))
+    params = VideoParams(video_subject="Creek", video_source="ai_nodes_video", video_aspect="16:9",
+                         ai_nodes_video_model=model, video_clip_duration=4)
+    arguments = (client, "task", tmp_path, params, "The boat enters. It approaches the dock.", None, 6.5, [])
+
+    clips = ai_nodes_longform.generate_materials(*arguments)
+    assert len(clips) == request.call_count == normalize.call_count == 2
+    assert sum(call.args[2] for call in normalize.call_args_list) == 195
+    for call in request.call_args_list:
+        capability, profile = ai_nodes_longform.HYPERFLOW_PROFILES[model]
+        assert call.args == (client, capability)
+        assert call.kwargs["profile_id"] == profile
+        assert call.kwargs["inputs"] == {}
+        assert set(call.kwargs["parameters"]) == {"prompt", "seed"}
+    client.upload_asset.assert_not_called()
+    saved = json.loads(ai_nodes_longform.plan_path(tmp_path).read_text())
+    assert saved["video_model"] == model.value
+    assert [shot["seconds"] for shot in saved["shots"]] == [5, 5]
+    assert [shot["transition"] for shot in saved["shots"]] == ["cut", "cut"]
+
+    assert ai_nodes_longform.generate_materials(*arguments) == clips
+    assert request.call_count == 2
+    params.ai_nodes_video_model = AINodesVideoModel.MINIMAX_H3
+    with pytest.raises(ValueError, match="Use a new task ID"):
+        ai_nodes_longform.generate_materials(*arguments)
+    assert request.call_count == 2
 
 
 @pytest.mark.parametrize("duration", [59.976, 53.976])

@@ -36,6 +36,7 @@ from app.models.llm_provider import (
     get_llm_provider,
     normalize_provider_override,
 )
+from app.models.ai_nodes_video import AINodesVideoModel
 from app.models.schema import (
     ImageMotion,
     MaterialInfo,
@@ -49,7 +50,9 @@ from app.services import bgm as bgm_service
 from app.services import material_upload as material_upload_service
 from app.services import (
     aigei,
+    ai_nodes_longform,
     ai_nodes_platform,
+    ai_nodes_tasks,
     cache_manager,
     llm,
     loomloom,
@@ -1579,6 +1582,11 @@ def _apply_restored_params(params):
     # 视频设置。素材上传控件不能由服务端写入，因此本地素材需要用户重新选择。
     video_source = params.get("video_source") or "pexels"
     _set_stable_widget_value("video_source_select", video_source)
+    ai_nodes_model = (
+        params.get("ai_nodes_video_model") or AINodesVideoModel.MINIMAX_H3.value
+    )
+    if video_source == "ai_nodes_video":
+        _set_stable_widget_value("ai_nodes_video_model_select", ai_nodes_model)
     _set_stable_widget_value(
         "video_concat_mode_select", params.get("video_concat_mode") or "random"
     )
@@ -1586,10 +1594,14 @@ def _apply_restored_params(params):
         "video_transition_mode_select",
         params.get("video_transition_mode") or VideoTransitionMode.none.value,
     )
-    _set_stable_widget_value(
-        f"video_aspect_for_{video_source}",
-        params.get("video_aspect") or VideoAspect.portrait.value,
-    )
+    if (
+        video_source != "ai_nodes_video"
+        or ai_nodes_model == AINodesVideoModel.MINIMAX_H3.value
+    ):
+        _set_stable_widget_value(
+            f"video_aspect_for_{video_source}",
+            params.get("video_aspect") or VideoAspect.portrait.value,
+        )
     _set_stable_widget_value(
         "video_fit_mode_select",
         params.get("video_fit_mode") or VideoFitMode.cover.value,
@@ -6227,13 +6239,12 @@ def _render_video_settings(panel, params):
                 st.caption(tr("useapi.net AI Video Help"))
             if params.video_source == "useapi_image":
                 st.caption(tr("useapi.net Nano Banana Images Help"))
-            if params.video_source in AI_NODES_MEDIA_SOURCES:
-                if params.video_source == "ai_nodes_video":
-                    st.caption(tr("AI Nodes H3 Timeline Help"))
-                else:
-                    st.caption(tr("AI Nodes Platform creates one asset for this task."))
-                if not ai_nodes_platform.configured():
-                    st.warning(tr("AI Nodes Platform credentials are configured by the server operator."))
+            if params.video_source == "ai_nodes_video":
+                _render_ai_nodes_video_model_selector(params)
+            elif params.video_source == "ai_nodes_image":
+                st.caption(tr("AI Nodes Platform creates one asset for this task."))
+            if params.video_source in AI_NODES_MEDIA_SOURCES and not ai_nodes_platform.configured():
+                st.warning(tr("AI Nodes Platform credentials are configured by the server operator."))
             if params.video_source == "local":
                 # Streamlit 的文件类型校验对扩展名大小写敏感，这里同时放行大小写两种形式。
                 local_file_types = sorted(
@@ -6326,12 +6337,21 @@ def _render_video_settings(panel, params):
                 (tr("Portrait"), VideoAspect.portrait.value),
                 (tr("Landscape"), VideoAspect.landscape.value),
             ]
+            ai_nodes_video_source = params.video_source == "ai_nodes_video"
+            ai_nodes_landscape_only = (
+                ai_nodes_video_source
+                and params.ai_nodes_video_model != AINodesVideoModel.MINIMAX_H3
+            )
             if loomloom_video_capability is not None:
                 ratio_labels = {value: label for label, value in video_aspect_ratios}
                 video_aspect_ratios = [
                     (ratio_labels[value], value)
                     for value in loomloom_video_capability.aspect_ratios
                 ]
+            elif ai_nodes_landscape_only:
+                video_aspect_ratios = [(tr("Landscape"), VideoAspect.landscape.value)]
+            elif ai_nodes_video_source:
+                video_aspect_ratios.append((tr("Square"), VideoAspect.square.value))
             # Coverr 库 99% 是 16:9 横屏,默认竖屏会让画面被大量黑边包围。
             # 用 source-specific widget key 让每个 source 各自记忆 aspect 选择:
             #   - 首次切到 coverr → 默认 Landscape(index=1)
@@ -6340,7 +6360,10 @@ def _render_video_settings(panel, params):
             #     下次回到同一 source 时尊重用户选择,不会再被强制覆盖。
             default_aspect_index = 1 if params.video_source == "coverr" else 0
             video_aspect_values = [value for _, value in video_aspect_ratios]
-            video_aspect_config_key = f"video_aspect_{params.video_source}"
+            aspect_source = (
+                "ai_nodes_video_hyperflow" if ai_nodes_landscape_only else params.video_source
+            )
+            video_aspect_config_key = f"video_aspect_{aspect_source}"
             selected_aspect_ratio = stable_selectbox(
                 tr("Video Ratio"),
                 options=video_aspect_values,
@@ -6348,16 +6371,17 @@ def _render_video_settings(panel, params):
                     video_aspect_config_key,
                     video_aspect_values,
                     video_aspect_ratios[default_aspect_index][1],
+                    section=config.snapshot_config_with_pending(config.ui) if ai_nodes_video_source else None,
                 ),
-                key=f"video_aspect_for_{params.video_source}",
+                key=f"video_aspect_for_{aspect_source}",
                 format_func=lambda value: dict(
                     (v, label) for label, v in video_aspect_ratios
                 )[value],
+                disabled=ai_nodes_landscape_only,
             )
             params.video_aspect = VideoAspect(selected_aspect_ratio)
-            _set_runtime_config(
-                "ui", video_aspect_config_key, params.video_aspect.value
-            )
+            if not ai_nodes_landscape_only:
+                _set_runtime_config("ui", video_aspect_config_key, params.video_aspect.value)
 
             video_fit_modes = [
                 (tr("Fill and Crop"), VideoFitMode.cover.value),
@@ -6734,6 +6758,73 @@ def _jalapeno_charge_signature(params, snapshot):
         snapshot.get("jalapeno_video_resolution", ""),
         str(params.video_aspect), params.video_clip_duration, params.video_count,
     ]).encode()).hexdigest()
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _get_ai_nodes_video_models():
+    return ai_nodes_longform.available_video_models(
+        ai_nodes_platform.get_client(), timeout=(3, 5)
+    )
+
+
+def _render_ai_nodes_video_model_selector(params):
+    labels = {
+        AINodesVideoModel.MINIMAX_H3: "MiniMax H3 FP8",
+        AINodesVideoModel.HYPERFLOW_H3: "HyperFlow H3",
+        AINodesVideoModel.HYPERFLOW_H3_FLASH: "HyperFlow H3 Flash",
+    }
+    available = ()
+    if ai_nodes_platform.configured():
+        try:
+            available = _get_ai_nodes_video_models()
+        except (ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError) as error:
+            logger.warning(f"Could not load AI Nodes video models: {type(error).__name__}")
+            st.error(tr("AI Nodes Video Model List Unavailable"))
+        else:
+            if not available:
+                st.error(tr("AI Nodes No Video Models Available"))
+
+    widget_key = "ai_nodes_video_model_select"
+    saved = config.snapshot_config_with_pending(config.ui).get("ai_nodes_video_model")
+    remembered = st.session_state.get(localized_widget_key(widget_key), saved)
+    preferred = next((model for model in labels if model.value == remembered), None)
+    if preferred is None:
+        preferred = AINodesVideoModel.MINIMAX_H3
+        if available and preferred not in available:
+            preferred = available[0]
+
+    options = list(available)
+    if preferred not in options:
+        # Keep an unavailable model visible so a restored task never changes model silently.
+        options.append(preferred)
+    option_labels = {
+        model.value: (
+            labels[model] if model in available
+            else tr("Unavailable AI Video Model").format(model=labels[model])
+        )
+        for model in options
+    }
+    selected = stable_selectbox(
+        tr("AI Video Model"),
+        options=list(option_labels),
+        default_value=preferred.value,
+        key=widget_key,
+        format_func=option_labels.get,
+        disabled=not available,
+    )
+    model = AINodesVideoModel(selected)
+    params.ai_nodes_video_model = model
+    st.session_state["ai_nodes_video_model_ready"] = selected if model in available else None
+    if model in available:
+        _set_runtime_config("ui", "ai_nodes_video_model", selected)
+    elif available:
+        st.error(tr("AI Nodes Selected Video Model Unavailable"))
+
+    help_key = (
+        "AI Nodes H3 Timeline Help" if model == AINodesVideoModel.MINIMAX_H3
+        else "AI Nodes HyperFlow Timeline Help"
+    )
+    st.caption(tr(help_key))
 
 
 def _render_infistar_model_selector():
@@ -9338,13 +9429,17 @@ def _render_generation_controls(
     _render_settings_transfer(params)
 
     generation_busy = _generation_is_busy(_current_generation_task_id())
+    ai_nodes_model_unavailable = (
+        params.video_source == "ai_nodes_video"
+        and params.ai_nodes_video_model.value != st.session_state.get("ai_nodes_video_model_ready")
+    )
     start_button = st.button(
         tr("Generating Video") if generation_busy else tr("Generate Video"),
         use_container_width=True,
         type="primary",
         key="generate_video_button",
         on_click=_prepare_generation_task,
-        disabled=generation_busy,
+        disabled=generation_busy or ai_nodes_model_unavailable,
     )
     render_onboarding_tour()
     if start_button:
