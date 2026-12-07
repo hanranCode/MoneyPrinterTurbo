@@ -20,6 +20,7 @@ from app.services import (
     aigei,
     ai_nodes_longform,
     ai_nodes_platform,
+    ai_nodes_speech,
     ai_nodes_tasks,
     codex_image,
     codex_oauth,
@@ -1734,10 +1735,15 @@ def _run_pipeline(
             elif ai_nodes_material and not path.isfile(_ai_nodes_material_receipt(task_id)):
                 ai_nodes_tasks.select_profile(client, *ai_nodes_material)
             if ai_nodes_tts and not path.isfile(path.join(utils.task_dir(task_id), ".ai-nodes-speech.json")):
-                ai_nodes_tasks.select_profile(client, "speech.tts.v2", voice.ai_nodes_tts_profile_id())
+                profile_id, voice_id = ai_nodes_speech.parse_voice_name(params.voice_name, voice.ai_nodes_tts_profile_id())
+                if (ai_nodes_speech.has_explicit_profile(params.voice_name)
+                        or profile_id == ai_nodes_speech.MINIMAX_GATEWAY_MODEL):
+                    ai_nodes_speech.select_profile(client, profile_id).parameters(voice_id, float(params.voice_rate))
+                else:
+                    ai_nodes_tasks.select_profile(client, ai_nodes_speech.CAPABILITY, profile_id)
             if ai_nodes_asr and not path.isfile(path.join(utils.task_dir(task_id), ".ai-nodes-asr.json")):
                 ai_nodes_tasks.select_profile(client, "speech.asr.v2", subtitle.ai_nodes_asr_profile_id())
-        except (ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError, ValueError) as error:
+        except (ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError, TypeError, ValueError) as error:
             return _mark_task_failed(
                 task_id, "preflight", str(error), details=_ai_nodes_failure_details(error)
             )

@@ -13,7 +13,7 @@
 
 文本模型由 `GET /v1/models` 列出。异步任务通过 `GET /api/v2/capabilities` 发现应用可执行的档位，经 `POST /api/v2/preflights` 预检、`POST /api/v2/tasks` 幂等提交、`GET /api/v2/tasks/{id}` 查询，再从平台同源资产路径下载和校验产物。
 
-另以既有 Unified Canary 身份单次实测平台同步 `POST /v1/audio/speech`。MiniMax 返回 3.924 秒、32 kHz 单声道 16 位 PCM WAV。家庭部署通过体验应用使用 Sherpa 的 v2 原生配音。
+MiniMax 同步配音走 `POST /v1/audio/speech`，产物使用平台的应用级归档资产。`GET /v1/models` 授权列表出现 `uca-minimax-speech-v2-canary` 后，MoneyPrinterTurbo 才显示该模型。
 
 ## 平台 v2 扩展能力
 
@@ -73,6 +73,15 @@ H3 的视频时序由分镜计划决定，场景之间按计划切换，成片�
 
 在 WebUI 和 API 进程上设置 `AI_NODES_BASE_URL`、`AI_NODES_APP_ID`、`AI_NODES_API_KEY`。Base URL 使用平台 HTTPS origin，无需附加 `/v1`。若自有接入网关要求独立认证头，可设置 `AI_NODES_GATEWAY_AUTHORIZATION`。
 
-在 WebUI 的 LLM 设置中选择 **AI Nodes Platform**，在素材来源中选择 **AI Nodes Platform Image** 或 **AI Nodes Platform Video**。选择 **AI Nodes Platform TTS** 后，Sherpa 档位会显示固定音色 `melo-zh-cn-v1`，并按 240 字上限分段合成较长的旁白。可配置音色的档位提供音色 ID 输入框。字幕选择 **AI Nodes Platform ASR**，使用平台返回的分段时间码。
+在 WebUI 的 LLM 设置中选择 **AI Nodes Platform**，在素材来源中选择 **AI Nodes Platform Image** 或 **AI Nodes Platform Video**。字幕选择 **AI Nodes Platform ASR**，使用平台返回的分段时间码。
 
-CLI 素材来源为 `--video-source ai_nodes_image`、`--video-source ai_nodes_video`，Sherpa 配音使用 `--voice-name ai-nodes:melo-zh-cn-v1`。字幕由 `config.toml` 的 `[app]` 下 `subtitle_provider = "ai_nodes_platform"` 启用。可通过 `AI_NODES_LLM_MODEL`、`AI_NODES_TTS_PROFILE` 和 `AI_NODES_ASR_PROFILE` 覆盖模型或档位。
+### 配音模型和音色
+
+在「音频设置」选「自动配音」→「AI Nodes Platform 配音」，再选择「配音模型」和「配音音色」。模型列表取自应用可执行的 `speech.tts.v2` 档位及获授权的 MiniMax 同步模型。音色随模型切换，短句试听、完整试听和视频任务使用同一个选择。
+
+- **Sherpa MeloTTS** 使用固定普通话音色 `melo-zh-cn-v1`，长稿按 240 字分段。
+- **MiniMax TTS** 提供 `male-qn-qingse`（青涩青年）和 `female-chengshu`（成熟女声）两个预设，也可以输入该模型支持的音色 ID。长稿按每段最多 1,500 字合成。任务收据记录平台调用和音频资产，重试下载时复用已归档的音频。
+
+`POST /api/v1/audio`、`/api/v1/videos`、`/api/v1/subtitle` 的 `voice_name` 和 CLI 的 `--voice-name` 接收同一格式：`ai-nodes:<模型或档位 ID>:<音色 ID>`。例如 `--voice-name ai-nodes:uca-minimax-speech-v2-canary:female-chengshu`。旧值 `ai-nodes:melo-zh-cn-v1` 继续使用环境变量 `AI_NODES_TTS_PROFILE` 指定的默认档位。
+
+CLI 素材来源为 `--video-source ai_nodes_image`、`--video-source ai_nodes_video`。字幕由 `config.toml` 的 `[app]` 下 `subtitle_provider = "ai_nodes_platform"` 启用。可通过 `AI_NODES_LLM_MODEL` 和 `AI_NODES_ASR_PROFILE` 覆盖文案模型和字幕档位。

@@ -52,6 +52,7 @@ from app.services import (
     aigei,
     ai_nodes_longform,
     ai_nodes_platform,
+    ai_nodes_speech,
     ai_nodes_tasks,
     cache_manager,
     llm,
@@ -1515,6 +1516,8 @@ def _load_task_restore_payload(task_id):
 def _infer_tts_server_from_voice(voice_name):
     if voice.is_no_voice(voice_name):
         return voice.NO_VOICE_NAME
+    if voice.is_ai_nodes_voice(voice_name):
+        return "ai_nodes_platform"
     if voice.is_siliconflow_voice(voice_name):
         return "siliconflow"
     if voice.is_gemini_voice(voice_name):
@@ -1636,7 +1639,13 @@ def _apply_restored_params(params):
     _set_stable_widget_value("voice_mode_control", voice_mode)
     if tts_server != voice.NO_VOICE_NAME:
         _set_stable_widget_value("tts_server_select", tts_server)
-        _set_stable_widget_value(f"speech_synthesis_select_{tts_server}", voice_name)
+        if tts_server == "ai_nodes_platform":
+            profile_id, voice_id = _parse_ai_nodes_tts_choice(voice_name)
+            if profile_id:
+                _set_stable_widget_value("ai_nodes_tts_profile_select", profile_id)
+                _set_stable_widget_value(f"ai_nodes_tts_voice_{profile_id}", voice_id)
+        else:
+            _set_stable_widget_value(f"speech_synthesis_select_{tts_server}", voice_name)
     _set_stable_widget_value("voice_volume_select", params.get("voice_volume", 1.0))
     _set_stable_widget_value("voice_rate_select", params.get("voice_rate", 1.0))
     bgm_type = params.get("bgm_type") or ""
@@ -5222,10 +5231,13 @@ def _matching_full_voice_preview_duration(script, voice_rate):
         localized_widget_key("tts_server_select"),
         config.ui.get("tts_server", "azure-tts-v1"),
     )
-    current_voice_name = st.session_state.get(
-        localized_widget_key(f"speech_synthesis_select_{current_tts_server}"),
-        config.ui.get("voice_name", ""),
-    )
+    if current_tts_server == "ai_nodes_platform":
+        current_voice_name = _qualified_ai_nodes_tts_voice(*_current_ai_nodes_tts_choice())
+    else:
+        current_voice_name = st.session_state.get(
+            localized_widget_key(f"speech_synthesis_select_{current_tts_server}"),
+            config.ui.get("voice_name", ""),
+        )
     try:
         cached_voice_rate = float(cached.get("voice_rate", 0))
     except (TypeError, ValueError, OverflowError):
@@ -7384,7 +7396,7 @@ def _sync_voxcpm_prompt_audio(uploaded_file) -> bytes | None:
     return bytes(wav_audio)
 
 
-def _get_voice_preview_provider_signature(tts_server: str) -> dict:
+def _get_voice_preview_provider_signature(tts_server: str, voice_name: str = "") -> dict:
     """
     返回会影响试听结果的非敏感 Provider 配置。
 
@@ -7411,7 +7423,7 @@ def _get_voice_preview_provider_signature(tts_server: str) -> dict:
         return {
             "base_url": os.environ.get("AI_NODES_BASE_URL", ""),
             "app_id": os.environ.get("AI_NODES_APP_ID", ""),
-            "profile_id": voice.ai_nodes_tts_profile_id(),
+            "profile_id": _parse_ai_nodes_tts_choice(voice_name)[0],
             "credential": _credential_signature(os.environ.get("AI_NODES_API_KEY", "")),
         }
     if tts_server == "minimax-tts":
@@ -7567,7 +7579,7 @@ def _render_voice_preview(params, friendly_names, selected_tts_server, voice_nam
         st.caption(tr("Voiceover Script Required"))
 
     sample_content = _get_voice_preview_sample(voice_name)
-    provider_signature = _get_voice_preview_provider_signature(selected_tts_server)
+    provider_signature = _get_voice_preview_provider_signature(selected_tts_server, voice_name)
     preview_validation_error = _get_voxcpm_preview_validation_error(
         selected_tts_server,
         voice_name,
@@ -7724,7 +7736,10 @@ def _get_reusable_full_voice_preview(params, voice_mode: str) -> dict | None:
         return None
 
     script_content = str(params.video_script or "").strip()
-    selected_tts_server = config.ui.get("tts_server", "azure-tts-v1")
+    selected_tts_server = (
+        "ai_nodes_platform" if voice.is_ai_nodes_voice(params.voice_name)
+        else config.ui.get("tts_server", "azure-tts-v1")
+    )
     if (
         not script_content
         or not params.voice_name
@@ -7742,7 +7757,7 @@ def _get_reusable_full_voice_preview(params, voice_mode: str) -> dict | None:
         voice_name=params.voice_name,
         voice_rate=params.voice_rate,
         voice_volume=params.voice_volume,
-        provider_signature=_get_voice_preview_provider_signature(selected_tts_server),
+        provider_signature=_get_voice_preview_provider_signature(selected_tts_server, params.voice_name),
     )
     cached_preview = st.session_state.get("voice_preview_audio")
     if (
@@ -8310,6 +8325,132 @@ def _voice_rate_not_supported_help(tts_server, voice_name):
     return ""
 
 
+def _parse_ai_nodes_tts_choice(value):
+    if voice.is_ai_nodes_voice(value):
+        try:
+            return ai_nodes_speech.parse_voice_name(value, voice.ai_nodes_tts_profile_id())
+        except ValueError:
+            pass
+    return "", ""
+
+
+def _qualified_ai_nodes_tts_voice(profile_id, voice_id):
+    if profile_id and voice_id:
+        try:
+            name = ai_nodes_speech.format_voice_name(profile_id, voice_id)
+            if ai_nodes_speech.parse_voice_name(name, profile_id) == (profile_id, voice_id):
+                return name
+        except ValueError:
+            pass
+    return ""
+
+
+def _current_ai_nodes_tts_choice(default_profile=""):
+    saved = config.snapshot_config_with_pending(config.ui)
+    stored_profile, stored_voice = _parse_ai_nodes_tts_choice(saved.get("voice_name", ""))
+    profile_id = st.session_state.get(localized_widget_key("ai_nodes_tts_profile_select")) or (
+        saved.get("ai_nodes_tts_profile") or stored_profile or default_profile
+    )
+    if not profile_id:
+        return "", ""
+    voice_key = f"ai_nodes_tts_voice_{profile_id}"
+    fallback = stored_voice if stored_profile == profile_id else ""
+    voice_id = st.session_state.get(localized_widget_key(voice_key), saved.get(voice_key, fallback))
+    return str(profile_id), str(voice_id or "").strip()
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _get_ai_nodes_tts_profiles():
+    return ai_nodes_speech.available_profiles(ai_nodes_platform.get_client(), timeout=(3, 5))
+
+
+def _ai_nodes_tts_profile_label(profile):
+    names = {"sherpa-onnx": "Sherpa-ONNX", "minimax": "MiniMax TTS", "edge": "Microsoft Edge"}
+    provider = names.get(profile.provider, profile.provider)
+    return " · ".join(value for value in (provider, profile.model) if value) or profile.profile_id
+
+
+def _render_ai_nodes_tts_choice():
+    st.session_state["ai_nodes_tts_ready_voice"] = None
+    profiles = {}
+    if ai_nodes_platform.configured():
+        try:
+            profiles = {profile.profile_id: profile for profile in _get_ai_nodes_tts_profiles()}
+        except (ai_nodes_platform.AINodesPlatformError, ai_nodes_tasks.AINodesTaskError) as error:
+            logger.warning(f"Could not load AI Nodes speech models: {type(error).__name__}")
+            st.error(tr("AI Nodes Speech Model List Unavailable"))
+        else:
+            if not profiles:
+                st.error(tr("AI Nodes No Speech Models Available"))
+    else:
+        st.warning(tr("AI Nodes Platform credentials are configured by the server operator."))
+
+    default = voice.ai_nodes_tts_profile_id()
+    if profiles and default not in profiles:
+        default = next(iter(profiles))
+    remembered_profile, _ = _current_ai_nodes_tts_choice(default)
+    profile_labels = {key: _ai_nodes_tts_profile_label(profile) for key, profile in profiles.items()}
+    if remembered_profile not in profile_labels:
+        profile_labels[remembered_profile] = tr("AI Nodes Unavailable Speech Option").format(
+            value=remembered_profile
+        )
+    profile_id = stable_selectbox(
+        tr("AI Nodes Speech Model"),
+        options=list(profile_labels),
+        default_value=remembered_profile,
+        key="ai_nodes_tts_profile_select",
+        format_func=profile_labels.get,
+        disabled=not profiles,
+    )
+    _, remembered_voice = _current_ai_nodes_tts_choice(default)
+    voice_key = f"ai_nodes_tts_voice_{profile_id}"
+    profile = profiles.get(profile_id)
+    if profile is None:
+        if profiles:
+            st.error(tr("AI Nodes Selected Speech Model Unavailable"))
+        if remembered_voice:
+            stable_selectbox(
+                tr("Voiceover Voice"), options=[remembered_voice], default_value=remembered_voice,
+                key=voice_key, disabled=True,
+            )
+            return _qualified_ai_nodes_tts_voice(profile_id, remembered_voice), "", None
+        return "", "", None
+
+    _set_runtime_config("ui", "ai_nodes_tts_profile", profile_id)
+    labels = dict(profile.voices)
+    default_voice = profile.fixed_voice or profile.default_voice
+    if default_voice:
+        labels.setdefault(default_voice, default_voice)
+    options = dict(labels)
+    if remembered_voice and remembered_voice not in options:
+        options[remembered_voice] = (
+            remembered_voice if profile.accepts_custom_voice
+            else tr("AI Nodes Unavailable Speech Option").format(value=remembered_voice)
+        )
+    if options:
+        voice_id = stable_selectbox(
+            tr("Voiceover Voice"), options=list(options), default_value=remembered_voice or default_voice,
+            key=voice_key, format_func=lambda value: options.get(value, value),
+            disabled=bool(profile.fixed_voice and len(options) == 1),
+            accept_new_options=profile.accepts_custom_voice,
+            help=tr("AI Nodes Custom Voice ID Help") if profile.accepts_custom_voice else None,
+        ).strip()
+    elif profile.accepts_custom_voice:
+        voice_id = st.text_input(
+            tr("Voice ID"), key=localized_widget_key(voice_key), help=tr("AI Nodes Custom Voice ID Help")
+        ).strip()
+    else:
+        voice_id = ""
+
+    voice_name = _qualified_ai_nodes_tts_voice(profile_id, voice_id)
+    if not voice_name or (not profile.accepts_custom_voice and voice_id not in labels):
+        st.warning(tr("AI Nodes Speech Voice Required"))
+        return voice_name, "", profile
+    _set_runtime_config("ui", voice_key, voice_id)
+    st.session_state["ai_nodes_tts_ready_voice"] = voice_name
+    return voice_name, labels.get(voice_id, voice_id), profile
+
+
 def _render_audio_settings(panel, params):
     """渲染音频设置并返回上传音频与当前配音模式。"""
     with panel:
@@ -8402,6 +8543,8 @@ def _render_audio_settings(panel, params):
             filtered_voices = []
             saved_voice_name = config.ui.get("voice_name", "")
             elevenlabs_api_key_rendered = False
+            ai_nodes_voice_name = ai_nodes_voice_label = ""
+            ai_nodes_speech_profile = None
 
             if not tts_mode_enabled:
                 # 上传音频和无配音模式不加载远程音色，减少无意义的网络请求和界面噪音。
@@ -8440,23 +8583,7 @@ def _render_audio_settings(panel, params):
             elif selected_tts_server == "voxcpm":
                 filtered_voices = voice.get_voxcpm_voices()
             elif selected_tts_server == "ai_nodes_platform":
-                voice_id = voice.AI_NODES_TTS_FIXED_VOICES.get(voice.ai_nodes_tts_profile_id())
-                if voice_id is None:
-                    default_voice = os.environ.get(
-                        "AI_NODES_TTS_VOICE", voice.AI_NODES_TTS_DEFAULT_VOICE
-                    ).strip() or voice.AI_NODES_TTS_DEFAULT_VOICE
-                    default_id = (
-                        saved_voice_name.removeprefix(voice.AI_NODES_TTS_VOICE_PREFIX)
-                        if voice.is_ai_nodes_voice(saved_voice_name)
-                        else default_voice
-                    )
-                    voice_id = st.text_input(
-                        tr("Voice ID"), value=default_id,
-                        key="ai_nodes_platform_voice_id",
-                    ).strip() or default_voice
-                filtered_voices = [voice.AI_NODES_TTS_VOICE_PREFIX + voice_id]
-                if not ai_nodes_platform.configured():
-                    st.caption(tr("AI Nodes Platform credentials are configured by the server operator."))
+                ai_nodes_voice_name, ai_nodes_voice_label, ai_nodes_speech_profile = _render_ai_nodes_tts_choice()
             else:
                 # 获取Azure的声音列表
                 all_voices = voice.get_all_azure_voices(filter_locals=None)
@@ -8492,8 +8619,6 @@ def _render_audio_settings(panel, params):
                     )
                 if voice.is_voxcpm_voice(v):
                     return v.split(":", 1)[1] or DEFAULT_VOXCPM_VOICE
-                if voice.is_ai_nodes_voice(v):
-                    return v.removeprefix(voice.AI_NODES_TTS_VOICE_PREFIX)
                 return (
                     v.replace("Female", tr("Female"))
                     .replace("Male", tr("Male"))
@@ -8538,7 +8663,13 @@ def _render_audio_settings(panel, params):
                 saved_voice_name_index = 0
 
             # 确保有声音可选
-            if tts_mode_enabled and friendly_names:
+            if tts_mode_enabled and selected_tts_server == "ai_nodes_platform":
+                voice_name = ai_nodes_voice_name
+                params.voice_name = voice_name
+                if ai_nodes_voice_label:
+                    friendly_names = {voice_name: ai_nodes_voice_label}
+                    _set_runtime_config("ui", "voice_name", voice_name)
+            elif tts_mode_enabled and friendly_names:
                 voice_name = stable_selectbox(
                     tr("Voiceover Voice"),
                     options=list(friendly_names.keys()),
@@ -8969,14 +9100,27 @@ def _render_audio_settings(panel, params):
                     )
 
                 with voice_control_cols[1]:
+                    default_voice_rate = 1.0
                     speed_not_supported_help = _voice_rate_not_supported_help(
                         selected_tts_server, voice_name
                     )
+                    if ai_nodes_speech_profile is not None:
+                        default_voice_rate = ai_nodes_speech_profile.default_speed
+                        allowed_speed = ai_nodes_speech_profile.speed_range
+                        if allowed_speed is None:
+                            voice_rate_options = [default_voice_rate]
+                            speed_not_supported_help = tr("AI Nodes Fixed Speech Speed")
+                        else:
+                            minimum, maximum = allowed_speed
+                            available_rates = {
+                                rate for rate in voice_rate_options if minimum <= rate <= maximum
+                            }
+                            voice_rate_options = sorted(available_rates | {default_voice_rate})
                     params.voice_rate = stable_selectbox(
                         tr("Voiceover Speed"),
                         options=voice_rate_options,
                         default_value=_saved_ui_choice(
-                            "voice_rate", voice_rate_options, 1.0
+                            "voice_rate", voice_rate_options, default_voice_rate
                         ),
                         key="voice_rate_select",
                         format_func=lambda value: f"{value:.1f}×",
@@ -9433,13 +9577,18 @@ def _render_generation_controls(
         params.video_source == "ai_nodes_video"
         and params.ai_nodes_video_model.value != st.session_state.get("ai_nodes_video_model_ready")
     )
+    ai_nodes_voice_unavailable = (
+        voice_mode == VOICE_MODE_TTS
+        and st.session_state.get(localized_widget_key("tts_server_select")) == "ai_nodes_platform"
+        and params.voice_name != st.session_state.get("ai_nodes_tts_ready_voice")
+    )
     start_button = st.button(
         tr("Generating Video") if generation_busy else tr("Generate Video"),
         use_container_width=True,
         type="primary",
         key="generate_video_button",
         on_click=_prepare_generation_task,
-        disabled=generation_busy or ai_nodes_model_unavailable,
+        disabled=generation_busy or ai_nodes_model_unavailable or ai_nodes_voice_unavailable,
     )
     render_onboarding_tour()
     if start_button:

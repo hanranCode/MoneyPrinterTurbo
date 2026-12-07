@@ -31,12 +31,13 @@ _AUDIO_MIMES = {
 
 
 class AINodesPlatformError(RuntimeError):
-    def __init__(self, message, *, code=None, status=None, phase=None, retry_action=None):
+    def __init__(self, message, *, code=None, status=None, phase=None, retry_action=None, call_id=None):
         super().__init__(message)
         self.code = code
         self.status = status
         self.phase = phase
         self.retry_action = retry_action
+        self.call_id = call_id
 
 
 def _is_loopback(hostname):
@@ -113,7 +114,7 @@ class AINodesClient:
                     pass
             safe_fields = {
                 name: value
-                for name in ("code", "phase", "retry_action")
+                for name in ("code", "phase", "retry_action", "call_id")
                 if isinstance(value := error_fields.get(name), str) and _CODE.fullmatch(value)
             }
             code = safe_fields.get("code")
@@ -136,6 +137,20 @@ class AINodesClient:
 
     def get_asset(self, asset_id):
         return self.json_request("GET", _asset_path(asset_id)).get("asset") or {}
+
+    def submit_speech(self, payload):
+        # A successful sync response already has a verified platform archive.
+        # Record its IDs before downloading it through the normal asset API.
+        with self._request("POST", "/v1/audio/speech", json=payload, timeout=(8, 120)) as response:
+            call_id = response.headers.get("X-Platform-Call-Id", "")
+            asset_id = response.headers.get("X-Platform-Asset-Id", "")
+            if not _CODE.fullmatch(call_id):
+                raise AINodesPlatformError("AI Nodes Platform returned no valid speech call ID.")
+            try:
+                _asset_path(asset_id)
+            except AINodesPlatformError as error:
+                raise AINodesPlatformError(str(error), call_id=call_id) from error
+            return call_id, asset_id
 
     def upload_asset(self, source, *, on_reserved=None, asset_id=None):
         source = Path(source)
