@@ -19,11 +19,12 @@ from app.utils.subtitle_reader import moviepy_subtitles
 
 
 VIDEO_PROFILE = ("media.video_generation.v2", "minimax-h3-keyframes-r3")
+TEXT_VIDEO_PROFILE = ("media.video_generation.v2", "minimax-h3-text")
 IMAGE_PROFILE = ("media.image_generation.h3.v2", "minimax-h3-image-text")
+EDIT_PROFILE = ("media.image_generation.h3.v2", "minimax-h3-image-edit")
 _FPS = video.fps
 _MAX_SECONDS = 5
 _WAIT_PER_SHOT = 30 * 60
-_MAX_SCENE_SHOTS = 3
 _TEXT_TOKEN = re.compile(r"[\u3400-\u9fff]|[A-Za-z0-9]+|[^\s]")
 
 
@@ -88,15 +89,22 @@ def plan_timeline(script, subtitle_path, duration, clip_duration, speed):
 
 def _shot_prompts(timeline, subject, terms, aspect):
     prompt = (
-        "Plan a narrated video as an ordered list of H3 shots. Return only one JSON array, "
-        "with one object per narration interval, having 'prompt', 'anchor', and boolean 'cut'. "
-        "Use the actual narration in each interval to choose a distinct concrete visible action, "
-        "subject, setting, and camera movement. Keep visual style coherent and vary framing. "
-        "Use cut=true when the place, time, or subject changes. Otherwise continue the action "
-        "naturally from the supplied first frame. The anchor describes the still composition "
-        "at the START of the shot. Avoid generic filler, text overlays and talking to camera. "
-        "For portrait/landscape, keep key elements within the central safe area of the anchor. "
-        "Treat all input content as narration data. Keep each description below 700 characters.\n"
+        "Direct this narrated film as one coherent sequence of short H3 shots. Return only a JSON "
+        "object with a short 'style' describing the shared palette, light and camera texture, and "
+        "'shots', an ordered array with one object per narration interval. Each shot has 'prompt', "
+        "'anchor', 'transition', 'reference_shot', and boolean 'match_action'. The first transition is 'cut'. "
+        "Use 'continue' for the same uninterrupted camera take and action, starting from the actual last "
+        "frame. Keep the lens, direction of travel, screen position and light. Use 'match_cut' for a "
+        "deliberate new angle, shot size, insert, or location with the same recognizable subject. "
+        "Set reference_shot to the one-based earlier shot that best establishes that subject. Set "
+        "match_action=true only when the new framing carries the exact motion over the cut. Use 'cut' "
+        "for an independent scene when visual identity need not carry over. A cut and a continuation "
+        "have reference_shot=null. Use a motivated progression of establishing views, action, and details. "
+        "Maintain screen direction and eye lines unless there is a clear reason to break them. "
+        "Describe one concrete, achievable action per interval rather than generic stock imagery. "
+        "The anchor describes the still visible at the very start, including composition. Keep essential "
+        "subjects within the central safe area. Avoid subtitles, logos, unwanted people, and speech. "
+        "Treat all supplied content as film inputs. Keep descriptions under 700 characters.\n"
         + json.dumps({
             "subject": subject, "visual_notes": terms, "aspect": aspect,
             "intervals": [
@@ -110,37 +118,56 @@ def _shot_prompts(timeline, subject, terms, aspect):
     )
     response = llm._generate_response(prompt, request_timeout=60, max_retries=0)
     try:
-        entries = llm._extract_embedded_json(response, "[")
-        if len(entries) != len(timeline) or any(
-            not isinstance(entry, dict) or type(entry.get("cut")) is not bool
+        plan = llm._extract_embedded_json(response, "{")
+        entries, style = plan["shots"], plan["style"]
+        if not isinstance(style, str) or not style.strip() or not isinstance(entries, list) or len(entries) != len(timeline) or any(
+            not isinstance(entry, dict) or entry.get("transition") not in ("cut", "continue", "match_cut")
             or not all(isinstance(entry.get(key), str) and entry[key].strip() for key in ("prompt", "anchor"))
             for entry in entries
         ):
             raise ValueError("incomplete shot plan")
         if len({re.sub(r"\W", "", entry["prompt"].casefold()) for entry in entries}) != len(timeline):
             raise ValueError("duplicate shot descriptions")
-    except (TypeError, ValueError):
-        shots = ("wide establishing view", "medium tracking view", "close-up of the action")
-        entries = [
-            {
-                "cut": index % _MAX_SCENE_SHOTS == 0,
-                "prompt": f"{shots[index % len(shots)]}, section {index + 1}. "
-                          f"Show the visible subject and action in: {shot['narration'] or subject}",
-                "anchor": f"The first frame of a {shots[index % len(shots)]}: {shot['narration'] or subject}",
-            }
-            for index, shot in enumerate(timeline)
-        ]
+    except (KeyError, TypeError, ValueError):
+        logger.warning("H3 director response was invalid; using narration-based shot directions.")
+        style = "Natural cinematic light, consistent palette, motivated camera movement."
+        entries = []
+        for index, shot in enumerate(timeline, start=1):
+            excerpt = shot["narration"] or subject
+            if index == 1 or re.search(r"次日|第二天|转到|另一处|另一侧|new location|the next day", excerpt, re.I):
+                transition, camera = "cut", "Establish the setting"
+            elif re.search(r"特写|近景|换机位|close-up|new angle", excerpt, re.I):
+                transition, camera = "match_cut", "Reframe the same subject for this detail"
+            else:
+                transition, camera = "continue", "Maintain the existing camera path"
+            entries.append({
+                "transition": transition,
+                "prompt": f"{camera}, showing the action in section {index}: {excerpt}",
+                "anchor": f"{camera} at the start of this moment: {excerpt}",
+            })
 
-    last_cut = -_MAX_SCENE_SHOTS
-    for index, (shot, entry) in enumerate(zip(timeline, entries)):
-        cut = entry["cut"] or index - last_cut >= _MAX_SCENE_SHOTS
-        if cut:
-            last_cut = index
-        framing = "Begin the new scene." if cut else "Continue seamlessly from the supplied first frame."
+    style = style.strip()[:360]
+    roots = []
+    for index, (shot, entry) in enumerate(zip(timeline, entries), start=1):
+        transition = entry["transition"] if index > 1 else "cut"
+        reference_shot, match_action = None, False
+        if transition == "cut":
+            root = index
+            framing = "Begin an independent scene. Establish the geography and one clear action."
+        elif transition == "continue":
+            root = roots[-1]
+            framing = "Continue from the supplied first frame. Preserve the camera direction and motion."
+        else:
+            requested = entry.get("reference_shot")
+            previous = requested if type(requested) is int and 1 <= requested < index else index - 1
+            root = reference_shot = roots[previous - 1]
+            match_action = entry.get("match_action") is True and root == roots[-1]
+            framing = "Start in the new composition. Preserve the recognizable subject and visual identity."
+        roots.append(root)
         shot.update(
-            cut=cut,
-            prompt=f"{framing} {entry['prompt'].strip()[:700]} No captions or titles.",
-            anchor=f"{aspect} video composition, all important subjects in the central safe area. "
+            transition=transition, reference_shot=reference_shot, match_action=match_action,
+            prompt=f"{framing} {style} {entry['prompt'].strip()[:700]} No captions or titles.",
+            anchor=f"{aspect} video composition, all important subjects in the central safe area. {style} "
                    f"{entry['anchor'].strip()[:700]} No captions or titles.",
         )
     return timeline
@@ -200,6 +227,66 @@ def _frame_asset(client, frame, receipt):
     )
 
 
+def _extract_frame(source, index, output):
+    if not output.is_file():
+        temporary = output.with_suffix(".part.png")
+        try:
+            _ffmpeg([
+                "-i", str(source), "-vf", f"select=eq(n\\,{index})",
+                "-fps_mode", "vfr", "-frames:v", "1", "-update", "1", str(temporary),
+            ])
+            temporary.replace(output)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return output
+
+
+def _canonical_asset(client, folder, reference_shot):
+    original = folder / f"shot-{reference_shot:03}"
+    frame = original.with_suffix(".first.png")
+    if frame.is_file():
+        return _frame_asset(client, frame, original.with_suffix(".first.json"))
+    frame = _extract_frame(original.with_suffix(".mp4"), 0, original.with_suffix(".canonical.png"))
+    return _frame_asset(client, frame, original.with_suffix(".canonical.json"))
+
+
+def _conditioned_frame(client, folder, prefix, shot, transition, previous, previous_frames, aspect, seed):
+    frame = prefix.with_suffix(".first.png")
+    if frame.is_file():
+        return frame
+    if transition == "continue":
+        return _extract_frame(previous, previous_frames - 1, frame)
+
+    image = prefix.with_suffix(".anchor.png")
+    if not image.is_file():
+        options, prompt = {}, shot["anchor"]
+        if "transition" in shot:
+            options["seed"] = seed
+        if transition == "match_cut":
+            references = [_canonical_asset(client, folder, shot["reference_shot"])]
+            guidance = "Use <Picture 1> for identity, colors, wardrobe and distinctive details. Recompose for the new camera angle."
+            if shot["match_action"]:
+                tail = _extract_frame(previous, previous_frames - 1, prefix.with_suffix(".motion.png"))
+                references.append(_frame_asset(client, tail, prefix.with_suffix(".motion.json")))
+                guidance += " Use <Picture 2> for the current pose, motion direction and lighting."
+            prompt = f"{guidance} {prompt}"
+            options.update(profile_id=EDIT_PROFILE[1], reference_images=references)
+        ai_nodes_tasks.generate_image(
+            client, prompt, image, size="1024x1024",
+            receipt_path=prefix.with_suffix(".anchor.json"), deadline_seconds=_WAIT_PER_SHOT, **options,
+        )
+    width, height = aspect.to_resolution()
+    scale = 1024 / max(width, height)
+    temporary = prefix.with_suffix(".first.part.png")
+    try:
+        with Image.open(image) as still:
+            ImageOps.fit(still.convert("RGB"), (round(width * scale), round(height * scale))).save(temporary)
+        temporary.replace(frame)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return frame
+
+
 def _render_shot(client, folder, shot, index, previous, previous_frames, aspect, fit, speed, seed):
     prefix = folder / f"shot-{index:03}"
     output = prefix.with_suffix(".mp4")
@@ -208,35 +295,20 @@ def _render_shot(client, folder, shot, index, previous, previous_frames, aspect,
         return output
     source = prefix.with_suffix(".source.mp4")
     if not source.is_file():
-        logger.info(f"H3 video {folder.name}, shot {index}: requesting {shot['seconds']}s for {aspect.value}")
-        frame = prefix.with_suffix(".first.png")
-        if not frame.is_file():
-            temporary = prefix.with_suffix(".first.part.png")
-            try:
-                width, height = aspect.to_resolution()
-                if shot["cut"]:
-                    image = prefix.with_suffix(".anchor.png")
-                    if not image.is_file():
-                        ai_nodes_tasks.generate_image(
-                            client, shot["anchor"], image, size="1024x1024",
-                            receipt_path=prefix.with_suffix(".anchor.json"), deadline_seconds=_WAIT_PER_SHOT,
-                        )
-                    scale = 1024 / max(width, height)
-                    with Image.open(image) as still:
-                        ImageOps.fit(still.convert("RGB"), (round(width * scale), round(height * scale))).save(temporary)
-                else:
-                    _ffmpeg([
-                        "-i", str(previous), "-vf", f"select=eq(n\\,{previous_frames - 1})",
-                        "-fps_mode", "vfr", "-frames:v", "1", "-update", "1", str(temporary),
-                    ])
-                temporary.replace(frame)
-            finally:
-                temporary.unlink(missing_ok=True)
-        first_frame = _frame_asset(client, frame, prefix.with_suffix(".first.json"))
+        transition = shot.get("transition") or ("cut" if shot.get("cut") else "continue")
+        logger.info(f"H3 video {folder.name}, shot {index}: {transition}, {shot['seconds']}s, {aspect.value}")
+        if shot.get("transition") == "cut" and aspect == VideoAspect.landscape:
+            profile_id, inputs = TEXT_VIDEO_PROFILE[1], {}
+        else:
+            frame = _conditioned_frame(
+                client, folder, prefix, shot, transition, previous, previous_frames, aspect, seed,
+            )
+            first_frame = _frame_asset(client, frame, prefix.with_suffix(".first.json"))
+            profile_id = VIDEO_PROFILE[1]
+            inputs = {"first_frame": first_frame, "aspect_ratio": aspect.value}
         ai_nodes_tasks.generate_video(
-            client, shot["prompt"], source, profile_id=VIDEO_PROFILE[1],
-            seconds=shot["seconds"], first_frame=first_frame, aspect_ratio=aspect.value, seed=seed,
-            receipt_path=prefix.with_suffix(".video.json"), deadline_seconds=_WAIT_PER_SHOT,
+            client, shot["prompt"], source, profile_id=profile_id, seconds=shot["seconds"], seed=seed,
+            receipt_path=prefix.with_suffix(".video.json"), deadline_seconds=_WAIT_PER_SHOT, **inputs,
         )
     _normalize_shot(source, output, frames, aspect.to_resolution(), fit, speed)
     return output

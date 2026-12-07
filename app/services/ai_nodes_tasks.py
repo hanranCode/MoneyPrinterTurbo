@@ -272,7 +272,7 @@ def download_artifact(client, task, key, destination, *, max_bytes=300_000_000):
 
 def generate_image(
     client, prompt, destination, *, profile_id="minimax-h3-image-text", size=None,
-    reference_images=None, deadline_seconds=900, receipt_path=None,
+    reference_images=None, seed=None, deadline_seconds=900, receipt_path=None,
 ):
     """Generate an archived PNG, optionally from existing reference asset IDs."""
     inputs = {}
@@ -281,6 +281,8 @@ def generate_image(
     parameters = {"prompt": prompt}
     if size:
         parameters["size"] = size
+    if seed is not None:
+        parameters["seed"] = seed
     task = run_capability(client, "media.image_generation.h3.v2", profile_id=profile_id,
                           inputs=inputs, parameters=parameters, deadline_seconds=deadline_seconds,
                           receipt_path=receipt_path)

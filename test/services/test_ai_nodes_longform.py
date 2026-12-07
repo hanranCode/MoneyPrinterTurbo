@@ -1,5 +1,6 @@
 """Regression coverage for assembling AI Nodes H3 footage over longer narration."""
 
+import hashlib
 import json
 import math
 import shutil
@@ -88,10 +89,15 @@ def test_h3_timeline_reuses_connected_tail_and_renders_each_shot_once(tmp_path, 
     monkeypatch.setattr(VideoAspect, "to_resolution", lambda _: (72, 128))
     monkeypatch.setattr(ai_nodes_longform.utils, "get_ffmpeg_binary", lambda: ffmpeg)
     monkeypatch.setitem(ai_nodes_longform.video.config.app, "video_codec", "libx264")
-    monkeypatch.setattr(ai_nodes_longform.llm, "_generate_response", lambda *_a, **_kw: json.dumps([
-        {"cut": True, "prompt": "Fade into a red wall as a car passes.", "anchor": "Red wall."},
-        {"cut": False, "prompt": "Continue toward a blue entrance.", "anchor": "Blue entrance."},
-    ]))
+    monkeypatch.setattr(ai_nodes_longform.llm, "_generate_response", lambda *_a, **_kw: json.dumps({
+        "style": "Documentary street photography.",
+        "shots": [
+            {"transition": "cut", "reference_shot": None, "match_action": False,
+             "prompt": "Fade into a red wall as a car passes.", "anchor": "Red wall."},
+            {"transition": "continue", "reference_shot": None, "match_action": False,
+             "prompt": "Continue toward a blue entrance.", "anchor": "Blue entrance."},
+        ],
+    }))
 
     red, blue = (tmp_path / filename for filename in ("red.mp4", "blue.mp4"))
     _make_h3_source(ffmpeg, red, "red", white_tail=True)
@@ -182,3 +188,173 @@ def test_h3_timeline_reuses_connected_tail_and_renders_each_shot_once(tmp_path, 
     with pytest.raises(ValueError, match="timeline is incomplete"):
         ai_nodes_longform.combine_materials(str(tmp_path), 1, str(partial), 1)
     assert not partial.exists()
+
+
+def test_director_uses_stable_identity_across_camera_cuts_and_resume(tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("native FFmpeg required")
+    monkeypatch.setattr(VideoAspect, "to_resolution", lambda _: (72, 128))
+    monkeypatch.setattr(ai_nodes_longform.utils, "get_ffmpeg_binary", lambda: ffmpeg)
+
+    descriptions = [
+        ("cut", None, False, "A cyclist reaches the red brick path."),
+        ("continue", None, False, "The tracking shot follows the same cyclist."),
+        ("match_cut", 2, True, "Reframe from a low angle as the same cyclist pedals."),
+        ("match_cut", 3, False, "A wider shot reveals the same cyclist at the corner."),
+        ("cut", None, False, "A commuter waits in a separate room."),
+        ("match_cut", 5, False, "A closer shot shows the waiting commuter."),
+        ("match_cut", 4, True, "Return to the cyclist from the opening scene."),
+    ]
+    plan_response = Mock(return_value=json.dumps({
+        "style": "Handheld color documentary.",
+        "shots": [
+            {"transition": transition, "reference_shot": reference, "match_action": action,
+             "prompt": description, "anchor": description}
+            for transition, reference, action, description in descriptions
+        ],
+    }))
+    monkeypatch.setattr(ai_nodes_longform.llm, "_generate_response", plan_response)
+
+    sources = {}
+    for color in ("red", "blue", "orange", "white"):
+        filename = tmp_path / f"{color}.mp4"
+        _make_h3_source(ffmpeg, filename, color, white_tail=color == "red")
+        sources[color] = filename
+    source_colors = ["red", "blue", "orange", "orange", "white", "blue", "red"]
+
+    image_colors = iter([
+        (0, 255, 0), (255, 0, 255), (127, 127, 127),
+        (255, 255, 0), (0, 255, 255), (127, 0, 255),
+    ])
+
+    def generate_image(_client, _prompt, destination, **_kwargs):
+        Image.new("RGB", (256, 256), next(image_colors)).save(destination)
+        return Path(destination)
+
+    pixel_by_asset = {}
+    uploads = Mock()
+
+    def upload(frame, *, asset_id=None, on_reserved=None):
+        if asset_id is not None:
+            assert asset_id in pixel_by_asset
+            return asset_id
+        with Image.open(frame) as image:
+            pixel = image.convert("RGB").getpixel((image.width // 2, image.height // 2))
+        asset_id = f"image-{len(pixel_by_asset) + 1}"
+        pixel_by_asset[asset_id] = pixel
+        uploads(Path(frame).name, asset_id)
+        if on_reserved:
+            on_reserved(asset_id)
+        return asset_id
+
+    simulated_disconnect = True
+
+    def generate_video(_client, _prompt, destination, **_kwargs):
+        nonlocal simulated_disconnect
+        shot_number = int(Path(destination).name.split(".", 1)[0].removeprefix("shot-"))
+        if shot_number == 3 and simulated_disconnect:
+            simulated_disconnect = False
+            raise ai_nodes_longform.ai_nodes_tasks.AINodesTaskError(
+                "task_observation_failed", task_id="paid-shot-3",
+            )
+        shutil.copyfile(sources[source_colors[shot_number - 1]], destination)
+        return Path(destination)
+
+    image_mock = Mock(side_effect=generate_image)
+    video_mock = Mock(side_effect=generate_video)
+    client = Mock(upload_asset=Mock(side_effect=upload))
+    monkeypatch.setattr(ai_nodes_longform.ai_nodes_tasks, "generate_image", image_mock)
+    monkeypatch.setattr(ai_nodes_longform.ai_nodes_tasks, "generate_video", video_mock)
+
+    params = VideoParams(video_subject="Cyclist and commuter", video_source="ai_nodes_video",
+                         video_aspect="9:16", video_clip_duration=4)
+    args = (client, "task", str(tmp_path), params, "骑车人经过砖街。乘客在室内等车。", None, 26.6, [])
+    with pytest.raises(ai_nodes_longform.ai_nodes_tasks.AINodesTaskError, match="paid-shot-3"):
+        ai_nodes_longform.generate_materials(*args)
+    plan_file = ai_nodes_longform.plan_path(tmp_path)
+    saved_plan = plan_file.read_bytes()
+
+    assert len(ai_nodes_longform.generate_materials(*args)) == 7
+
+    assert plan_file.read_bytes() == saved_plan
+    plan_response.assert_called_once()
+    video_calls = [invocation.kwargs for invocation in video_mock.call_args_list]
+    assert len(video_calls) == 8
+    assert video_calls[2]["receipt_path"] == video_calls[3]["receipt_path"]
+    assert video_calls[2]["first_frame"] == video_calls[3]["first_frame"]
+    assert video_calls[2]["seed"] == video_calls[3]["seed"]
+    assert len({name for name, _ in (call.args for call in uploads.call_args_list)}) == uploads.call_count
+
+    anchors = [invocation.kwargs for invocation in image_mock.call_args_list]
+    assert [call.get("profile_id", "minimax-h3-image-text") for call in anchors] == [
+        "minimax-h3-image-text", "minimax-h3-image-edit", "minimax-h3-image-edit",
+        "minimax-h3-image-text", "minimax-h3-image-edit", "minimax-h3-image-edit",
+    ]
+    assert not anchors[0].get("reference_images")
+    assert not anchors[3].get("reference_images")
+    actor_a, actor_b = (anchors[index]["reference_images"][0] for index in (2, 4))
+    assert pixel_by_asset[actor_a] == (0, 255, 0)
+    assert pixel_by_asset[actor_b] == (255, 255, 0)
+    assert anchors[2]["reference_images"] == [actor_a]
+    assert anchors[4]["reference_images"] == [actor_b]
+    assert anchors[5]["reference_images"] == [actor_a]
+    assert len(anchors[1]["reference_images"]) == 2
+    assert anchors[1]["reference_images"][0] == actor_a
+    continued_tail = pixel_by_asset[video_calls[1]["first_frame"]]
+    action_tail = pixel_by_asset[anchors[1]["reference_images"][1]]
+    assert continued_tail[0] > 200 and max(continued_tail[1:]) < 30
+    assert action_tail[2] > 200 and max(action_tail[:2]) < 30
+
+
+def test_legacy_landscape_plan_resumes_with_its_existing_frame_conditioning(tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("native FFmpeg required")
+    monkeypatch.setattr(VideoAspect, "to_resolution", lambda _: (128, 72))
+    monkeypatch.setattr(ai_nodes_longform.utils, "get_ffmpeg_binary", lambda: ffmpeg)
+    plan_response = Mock(side_effect=AssertionError("A resumed plan cannot be regenerated"))
+    monkeypatch.setattr(ai_nodes_longform.llm, "_generate_response", plan_response)
+    plan = ai_nodes_longform.plan_path(tmp_path)
+    folder = plan.parent / "video-01"
+    folder.mkdir(parents=True)
+    saved = json.dumps({
+        # Fingerprint produced by the previous release for these task inputs.
+        "identity": "6533abdf9555be8f779e6d78492451f9a77845df3e100e41cb24f19517c54c85",
+        "shots": [{
+            "start_frame": 0, "end_frame": 96, "narration": "A cyclist rides.", "seconds": 4,
+            "cut": True, "prompt": "Existing paid prompt.", "anchor": "Existing anchor.",
+        }],
+    })
+    plan.write_text(saved, encoding="utf-8")
+    frame = folder / "shot-001.first.png"
+    Image.new("RGB", (128, 72), (120, 60, 30)).save(frame)
+    (folder / "shot-001.first.json").write_text(json.dumps({
+        "asset_id": "saved-first-frame", "sha256": hashlib.sha256(frame.read_bytes()).hexdigest(),
+    }), encoding="utf-8")
+    source = tmp_path / "h3-source.mp4"
+    _make_h3_source(ffmpeg, source, "red")
+
+    def generate_video(_client, _prompt, destination, **_kwargs):
+        shutil.copyfile(source, destination)
+        return Path(destination)
+
+    client = Mock(upload_asset=Mock(return_value="saved-first-frame"))
+    video_mock = Mock(side_effect=generate_video)
+    monkeypatch.setattr(ai_nodes_longform.ai_nodes_tasks, "generate_video", video_mock)
+    params = VideoParams(video_subject="Cyclist", video_source="ai_nodes_video",
+                         video_aspect="16:9", video_clip_duration=4)
+
+    clips = ai_nodes_longform.generate_materials(
+        client, "legacy-task", str(tmp_path), params, "A cyclist rides.", None, 3.2, [],
+    )
+
+    assert clips == [str(folder / "shot-001.mp4")]
+    assert plan.read_text(encoding="utf-8") == saved
+    assert client.upload_asset.call_args.kwargs["asset_id"] == "saved-first-frame"
+    assert video_mock.call_args.args[1] == "Existing paid prompt."
+    assert video_mock.call_args.kwargs["profile_id"] == "minimax-h3-keyframes-r3"
+    assert video_mock.call_args.kwargs["first_frame"] == "saved-first-frame"
+    assert video_mock.call_args.kwargs["aspect_ratio"] == "16:9"
+    assert video_mock.call_args.kwargs["receipt_path"] == folder / "shot-001.video.json"
+    plan_response.assert_not_called()

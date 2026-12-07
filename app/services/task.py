@@ -1730,7 +1730,11 @@ def _run_pipeline(
             if ai_nodes_material and params.video_source == "ai_nodes_video":
                 if not ai_nodes_longform.plan_path(utils.task_dir(task_id)).is_file():
                     ai_nodes_tasks.select_profile(client, *ai_nodes_material)
-                    ai_nodes_tasks.select_profile(client, *ai_nodes_longform.IMAGE_PROFILE)
+                    aspect = getattr(params.video_aspect, "value", params.video_aspect)
+                    opening_profile = (
+                        ai_nodes_longform.TEXT_VIDEO_PROFILE if aspect == "16:9" else ai_nodes_longform.IMAGE_PROFILE
+                    )
+                    ai_nodes_tasks.select_profile(client, *opening_profile)
             elif ai_nodes_material and not path.isfile(_ai_nodes_material_receipt(task_id)):
                 ai_nodes_tasks.select_profile(client, *ai_nodes_material)
             if ai_nodes_tts and not path.isfile(path.join(utils.task_dir(task_id), ".ai-nodes-speech.json")):
