@@ -40,14 +40,14 @@ def speech_app(monkeypatch):
     monkeypatch.setattr(ai_nodes_platform, "get_client", object)
     monkeypatch.setattr(voice, "ai_nodes_tts_profile_id", lambda: SHERPA.profile_id)
 
-    def launch(*, voice_name="", profiles=(SHERPA, MINIMAX, EDGE)):
+    def launch(*, voice_name="", profiles=(SHERPA, MINIMAX, EDGE), language="en"):
         ui = {key: value for key, value in config.ui.items() if not key.startswith("ai_nodes_tts_")}
-        ui.update(language="en", voice_mode="tts", tts_server="ai_nodes_platform", voice_name=voice_name)
+        ui.update(language=language, voice_mode="tts", tts_server="ai_nodes_platform", voice_name=voice_name)
         monkeypatch.setattr(config, "ui", ui)
         catalog = Mock(return_value=profiles)
         monkeypatch.setattr(ai_nodes_speech, "available_profiles", catalog)
         app = AppTest.from_file(str(WEBUI), default_timeout=60)
-        app.session_state["ui_language"] = "en"
+        app.session_state["ui_language"] = language
         return app, catalog, ui
 
     yield launch
@@ -153,6 +153,23 @@ def test_same_voice_id_different_models_never_reuse_sample_or_full_preview(speec
     assert not app.exception
     assert synthesize.call_count == 3
     assert synthesize.call_args.kwargs["voice_name"] == "ai-nodes:edge-tts-v2:shared-voice"
+
+
+@pytest.mark.parametrize(("voice_id", "ui_language", "preview_text"), [
+    ("English_expressive_narrator", "zh", "This is an example text for testing speech synthesis"),
+    ("male-qn-jingying", "en", "这是一段测试语音合成的示例文本"),
+])
+def test_minimax_presets_preview_in_their_language(speech_app, monkeypatch, voice_id, ui_language, preview_text):
+    selected = ai_nodes_speech.format_voice_name(MINIMAX.profile_id, voice_id)
+    app, _, _ = speech_app(voice_name=selected, language=ui_language)
+    synthesize = Mock(return_value=None)
+    monkeypatch.setattr(voice, "tts", synthesize)
+
+    app.run().button(key="play_voice_button").click().run()
+
+    assert not app.exception
+    assert synthesize.call_args.kwargs["voice_name"] == selected
+    assert synthesize.call_args.kwargs["text"] == preview_text
 
 
 def test_model_fixed_speed_overrides_a_previous_models_rate(speech_app):

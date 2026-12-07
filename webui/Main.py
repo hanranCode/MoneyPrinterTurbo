@@ -7116,6 +7116,12 @@ def _estimate_voiceover_duration_range(
 
 def _get_voice_preview_sample(voice_name: str) -> str:
     """返回适合当前音色的短试听文案，不使用用户的完整视频文案。"""
+    if voice.is_ai_nodes_voice(voice_name):
+        _, voice_id = _parse_ai_nodes_tts_choice(voice_name)
+        language = ai_nodes_speech.minimax_preset_language(voice_id)
+        sample = locales.get(language, {}).get("Translation", {}).get("Voice Example")
+        if sample:
+            return sample
     # ElevenLabs 音色缺少明确语言字段时，根据展示名称中的越南语字符选择
     # 试听文案，避免用明显不匹配的语言判断音色效果。
     if voice.is_elevenlabs_voice(voice_name):

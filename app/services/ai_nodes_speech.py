@@ -18,12 +18,25 @@ MINIMAX_GATEWAY_MODEL = "uca-minimax-speech-v2-canary"
 _PROFILE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}")
 _VOICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _FORMATS = {"audio/mpeg": "mp3", "audio/wav": "wav", "audio/flac": "flac"}
-# The platform's public voice field can be a string. Offer the presets from its
-# workspace and retain explicit Voice ID entry for service-specific voices.
+# MiniMax system voice IDs accepted by the AI Nodes speech gateway.
+_MINIMAX_PRESETS = {
+    "male-qn-qingse": ("青涩青年 / Qingse", "zh"),
+    "female-chengshu": ("成熟女声 / Chengshu", "zh"),
+    "male-qn-jingying": ("精英青年 / Professional young man", "zh"),
+    "male-qn-badao": ("霸道青年 / Assertive young man", "zh"),
+    "male-qn-daxuesheng": ("青年大学生 / College student", "zh"),
+    "female-shaonv": ("少女 / Youthful woman", "zh"),
+    "female-yujie": ("御姐 / Elegant woman", "zh"),
+    "female-tianmei": ("甜美女声 / Sweet woman", "zh"),
+    "English_expressive_narrator": ("英文旁白 / Expressive narrator", "en"),
+    "English_Gentle-voiced_man": ("英文温柔男声 / Gentle male voice", "en"),
+}
+
+# An open voice field also allows the application's custom voice IDs.
 _PRESETS = {
     "edge": {"zh-CN-XiaoxiaoNeural": "晓晓 / Xiaoxiao", "zh-CN-YunxiNeural": "云希 / Yunxi",
              "en-US-JennyNeural": "Jenny"},
-    "minimax": {"male-qn-qingse": "青涩青年 / Qingse", "female-chengshu": "成熟女声 / Chengshu"},
+    "minimax": {voice_id: label for voice_id, (label, _) in _MINIMAX_PRESETS.items()},
     "sherpa-onnx": {"melo-zh-cn-v1": "中文普通话 / Mandarin"},
 }
 _MINIMAX_VOICE = "male-qn-qingse"
@@ -45,6 +58,11 @@ def format_voice_name(profile_id, voice_id):
 
 def has_explicit_profile(voice_name):
     return ":" in voice_name.removeprefix(VOICE_PREFIX)
+
+
+def minimax_preset_language(voice_id: str) -> str | None:
+    preset = _MINIMAX_PRESETS.get(voice_id)
+    return preset[1] if preset else None
 
 
 @dataclass(frozen=True)

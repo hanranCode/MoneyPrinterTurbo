@@ -156,7 +156,11 @@ def test_sync_minimax_requires_catalog_authorization_and_uses_archived_audio(tmp
         ai_nodes_speech.select_profile(client, model_id)
     client.json_request.return_value["data"].append({"id": model_id})
     model = ai_nodes_speech.select_profile(client, model_id)
-    assert set(dict(model.voices)) == {"male-qn-qingse", "female-chengshu"}
+    assert [voice_id for voice_id, _ in model.voices] == [
+        "male-qn-qingse", "female-chengshu", "male-qn-jingying", "male-qn-badao", "male-qn-daxuesheng",
+        "female-shaonv", "female-yujie", "female-tianmei", "English_expressive_narrator", "English_Gentle-voiced_man",
+    ]
+    assert model.default_voice == "male-qn-qingse" and model.accepts_custom_voice
     client.submit_speech.return_value = ("speech-call", "speech-asset")
     client.download_asset.side_effect = [OSError("archive download interrupted"), None]
     monkeypatch.setattr(ai_nodes_platform, "get_client", lambda: client)
